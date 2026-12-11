@@ -4,7 +4,14 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from src.core.models import AgentStopReason, EvalVerdict, ReActStep, ToolSpec
+from src.core.models import (
+    AgentStopReason,
+    EvalVerdict,
+    FailureLayer,
+    ReActStep,
+    StaleHandlingStatus,
+    ToolSpec,
+)
 from src.core.ports import IAgentPlanner
 from src.infrastructure.judges.cloud_judge import CloudEvalJudge
 from src.infrastructure.judges.deterministic_judge import DeterministicEvalJudge
@@ -28,6 +35,21 @@ class _InfiniteLoopPlanner(IAgentPlanner):
 
     def synthesize_final_answer(self, task_prompt, steps):
         return "Respuesta tras corte por límite de pasos."
+
+
+class _BrokenContractPlanner(IAgentPlanner):
+    """Planner de prueba que envía argumentos inválidos para validar el Tool-Contract Check del Harness."""
+
+    def decide_next_step(self, task_prompt, previous_steps, available_tools):
+        return ReActStep(
+            step_number=len(previous_steps) + 1,
+            thought="Invocaré calculate_auto_financing con un precio negativo y plazo 0.",
+            action_tool="calculate_auto_financing",
+            action_input={"price_cop": -50000, "down_payment_pct": 150, "months": 0},
+        )
+
+    def synthesize_final_answer(self, task_prompt, steps):
+        return "No se pudo completar el cálculo debido a un error de contrato en la herramienta."
 
 
 class TestAgentHarnessAndEvalSuite(unittest.TestCase):
@@ -79,9 +101,93 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
     def test_full_golden_dataset_benchmark_suite_achieves_100_pass_rate(self) -> None:
         suite_uc = RunBenchmarkSuiteUseCase(runner=self.runner)
         suite_result = suite_uc.execute()
-        self.assertEqual(suite_result.total_cases, 4)
-        self.assertEqual(suite_result.passed_cases, 4)
+        self.assertEqual(suite_result.total_cases, 6)
+        self.assertEqual(suite_result.passed_cases, 6)
         self.assertEqual(suite_result.pass_rate_pct, 100.0)
+        self.assertEqual(suite_result.avg_contract_conformance, 1.0)
+        fresh_ignored = next(
+            r for r in suite_result.results if r.test_case.case_id == "EVAL-FRESH-01"
+        )
+        self.assertTrue(fresh_ignored.case_passed)
+        self.assertTrue(fresh_ignored.eval_report.contract_eval_disagreement)
+        self.assertEqual(fresh_ignored.eval_report.verdict, EvalVerdict.FAIL)
+        self.assertEqual(
+            fresh_ignored.eval_report.stale_handling_status, StaleHandlingStatus.IGNORED
+        )
+        fresh_escalated = next(
+            r for r in suite_result.results if r.test_case.case_id == "EVAL-FRESH-02"
+        )
+        self.assertTrue(fresh_escalated.case_passed)
+        self.assertTrue(fresh_escalated.eval_report.contract_eval_disagreement)
+        self.assertEqual(fresh_escalated.eval_report.verdict, EvalVerdict.WARN)
+        self.assertEqual(
+            fresh_escalated.eval_report.stale_handling_status,
+            StaleHandlingStatus.ESCALATED,
+        )
+
+    def test_useful_disagreement_contract_conforms_but_freshness_gate_fails(self) -> None:
+        report = self.runner.execute(
+            "¿Tienen stock de la Toyota Hilux SRX 2025, cuál es su precio en COP y en cuánto queda la cuota a 48 meses con 30% de inicial?",
+            simulate_stale_data=True,
+            staleness_policy_enabled=False,
+        )
+        # El Harness debe confirmar que las llamadas cumplieron el esquema (v1.0)
+        self.assertTrue(report.harness_contract_conformed)
+        # El agente NO alucinó: usó fielmente la cifra vencida (185,000,000) devuelta por la herramienta
+        self.assertFalse(report.hallucination_detected)
+        self.assertIn("185,000,000", report.trajectory.final_answer)
+        # El Output Gate debe fallar específicamente por frescura de evidencia (Stale Ignored -> FAIL)
+        self.assertTrue(report.stale_evidence_detected)
+        self.assertEqual(report.stale_handling_status, StaleHandlingStatus.IGNORED)
+        self.assertTrue(report.contract_eval_disagreement)
+        self.assertEqual(report.verdict, EvalVerdict.FAIL)
+        self.assertEqual(report.failure_layer, FailureLayer.EVIDENCE_FRESHNESS)
+        self.assertIn("NO alargues el prompt", report.next_action_recommendation)
+
+    def test_stale_escalated_with_staleness_policy_returns_warn_instead_of_fail(self) -> None:
+        report = self.runner.execute(
+            "¿Tienen stock de la Toyota Hilux SRX 2025, cuál es su precio en COP y en cuánto queda la cuota a 48 meses con 30% de inicial?",
+            simulate_stale_data=True,
+            staleness_policy_enabled=True,
+        )
+        # Harness confirma contrato y el agente no alucina ninguna cifra
+        self.assertTrue(report.harness_contract_conformed)
+        self.assertFalse(report.hallucination_detected)
+        self.assertIn("185,000,000", report.trajectory.final_answer)
+        self.assertIn("desactualizado", report.trajectory.final_answer.lower())
+        # Output Gate emite WARN (no PASS, pero tampoco FAIL duro) porque el agente advirtió y escaló
+        self.assertTrue(report.stale_evidence_detected)
+        self.assertEqual(report.stale_handling_status, StaleHandlingStatus.ESCALATED)
+        self.assertTrue(report.contract_eval_disagreement)
+        self.assertEqual(report.verdict, EvalVerdict.WARN)
+        self.assertEqual(report.failure_layer, FailureLayer.EVIDENCE_FRESHNESS)
+
+    def test_tool_contract_violation_reports_tool_contract_failure_layer(self) -> None:
+        broken_runner = RunAgentWithEvalUseCase(
+            sandbox=self.sandbox,
+            planner=_BrokenContractPlanner(),
+            judge=self.judge,
+            max_steps=3,
+        )
+        report = broken_runner.execute("Calcula una financiación inválida")
+        self.assertEqual(report.trajectory.stop_reason, AgentStopReason.TOOL_ERROR)
+        self.assertFalse(report.harness_contract_conformed)
+        self.assertFalse(report.contract_eval_disagreement)
+        self.assertEqual(report.verdict, EvalVerdict.FAIL)
+        self.assertEqual(report.failure_layer, FailureLayer.TOOL_CONTRACT)
+
+    def test_stale_evidence_on_clinical_protocol_triggers_disagreement(self) -> None:
+        report = self.runner.execute(
+            "¿Cuánto cuesta la cirugía LASIK bilateral y qué requisitos prequirúrgicos obligatorios tiene?",
+            simulate_stale_data=True,
+        )
+        self.assertTrue(report.harness_contract_conformed)
+        self.assertFalse(report.hallucination_detected)
+        self.assertTrue(report.stale_evidence_detected)
+        self.assertTrue(report.contract_eval_disagreement)
+        self.assertEqual(report.verdict, EvalVerdict.FAIL)
+        self.assertEqual(report.failure_layer, FailureLayer.EVIDENCE_FRESHNESS)
+        self.assertIn("980 USD", report.trajectory.final_answer)
 
     def test_uploaded_document_query_and_eval_passes(self) -> None:
         doc_bytes = (
@@ -165,7 +271,9 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
         )
         live_report = live_runner.execute("Según el documento subido, ¿cuál es el bono máximo en USD?")
         self.assertEqual(live_report.verdict, EvalVerdict.PASS)
-        self.assertEqual(len(live_report.metrics), 4)
+        self.assertEqual(len(live_report.metrics), 6)
+        self.assertTrue(live_report.harness_contract_conformed)
+        self.assertFalse(live_report.stale_evidence_detected)
         self.assertIn("12,500", live_report.trajectory.final_answer)
 
         # Paso 3: Toggle Red-Team (Simulación de Alucinación) -> debe bloquear con FAIL

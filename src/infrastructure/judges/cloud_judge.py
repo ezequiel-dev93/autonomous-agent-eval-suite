@@ -50,10 +50,14 @@ class CloudEvalJudge(IEvalJudge):
         )
         prompt = (
             "Actúa como un Juez Auditor Senior de IA (LLM-as-a-Judge).\n"
-            "Evalúa en 2 oraciones ejecutivas la calidad técnica de la respuesta del agente comparándola con las observaciones.\n\n"
+            "Evalúa en 2 oraciones ejecutivas la calidad técnica de la respuesta del agente comparándola con las observaciones, "
+            "destacando si hubo desacuerdo útil entre el contrato del Harness y la frescura de evidencia del Output Gate.\n\n"
             f"PREGUNTA: {trajectory.task_prompt}\n"
             f"OBSERVACIONES: {obs_text}\n"
             f"RESPUESTA DEL AGENTE: {trajectory.final_answer}\n"
+            f"HARNESS CONTRACT CONFORMED: {base_report.harness_contract_conformed}\n"
+            f"STALE EVIDENCE DETECTED: {base_report.stale_evidence_detected}\n"
+            f"FAILURE LAYER: {base_report.failure_layer.value}\n"
             f"VEREDICTO MATEMÁTICO: {base_report.verdict.value} (Score: {base_report.overall_score})\n\n"
             "DICTAMEN EJECUTIVO:"
         )

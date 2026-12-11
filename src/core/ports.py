@@ -5,6 +5,8 @@ from src.core.models import (
     EvalReport,
     GoldenTestCase,
     ReActStep,
+    ToolContractCheck,
+    ToolExecutionResult,
     ToolSpec,
 )
 
@@ -21,6 +23,31 @@ class IToolSandbox(ABC):
     def execute_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
         """Ejecuta una herramienta de forma segura y devuelve su observación como texto."""
         pass
+
+    def execute_tool_structured(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        simulate_stale_data: bool = False,
+    ) -> ToolExecutionResult:
+        """
+        Ejecuta una herramienta devolviendo observación, validación de contrato (Harness)
+        y metadatos de frescura de evidencia. Implementación por defecto retrocompatible.
+        """
+        obs = self.execute_tool(tool_name, arguments)
+        ok = "[OBSERVATION ERROR]" not in obs
+        return ToolExecutionResult(
+            observation=obs,
+            payload={},
+            contract=ToolContractCheck(
+                tool_name=tool_name,
+                input_valid=ok,
+                output_valid=ok,
+                conformed=ok,
+                errors=[] if ok else [obs],
+            ),
+            evidence=None,
+        )
 
 
 class IAgentPlanner(ABC):

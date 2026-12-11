@@ -4,7 +4,7 @@
 [![Python](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-Streamlit%20Eval%20Studio-red.svg)](https://agent-harness-evals-ezequiel.streamlit.app/)
 [![Architecture](https://img.shields.io/badge/Architecture-Hexagonal-green.svg)](docs/architecture.md)
-[![Quality Gate](https://img.shields.io/badge/Tests-9%2F9%20Passing%20(E2E)-success.svg)](tests/)
+[![Quality Gate](https://img.shields.io/badge/Tests-13%2F13%20Passing%20(E2E)-success.svg)](tests/)
 [![License](https://img.shields.io/badge/License-Proprietary%20%7C%20All%20Rights%20Reserved-critical.svg)](LICENSE)
 
 > 🚀 **Pruébalo en vivo en tu navegador ($0 costo o con tu propia API Key):** [**https://agent-harness-evals-ezequiel.streamlit.app/**](https://agent-harness-evals-ezequiel.streamlit.app/)
@@ -27,13 +27,15 @@ Diseñada para ejecutar agentes capaces de razonar paso a paso (`Thought -> Acti
    * `verify_policy_guardrail`: Defensa activa contra *Prompt Injection* y descuentos fuera de política.
 3. **Arquitectura Web-Ready con BYOK (*Bring Your Own Key*) + BYOD:**
    * El visitante puede ingresar su propia `Gemini API Key` en su sesión privada del navegador para ejecutar tanto el Agente ReAct como el Juez `LLM-as-a-Judge` con **Google Gemini 2.5 Flash**, o usar el **Motor Determinista Instantáneo a $0 costo**.
-4. **Juez Evaluador en Tiempo Real (`IEvalJudge` / LLM-as-a-Judge):**
+4. **Juez Evaluador en Tiempo Real (`IEvalJudge` / LLM-as-a-Judge) con Desacuerdo Útil (*Harness vs Output Gate*):**
+   * **Tool Contract Conformance (Harness):** Valida con Pydantic los contratos de entrada y salida de cada herramienta (`schema v1.0`).
+   * **Evidence Freshness (Output Gate):** Audita la vigencia (`as_of` / `TTL`) de los registros usados. Si una herramienta responde con esquema válido pero con un dato vencido, **el Harness reporta contrato cumplido (`CONFORMED`) y el Output Gate rechaza por frescura (`FAIL · EVIDENCE_FRESHNESS`)** incluso si el agente no alucinó y respondió de forma persuasiva — aislando la causa raíz exacta para no desperdiciar tiempo alargando el prompt.
    * **Faithfulness (Detector de Alucinación Numérica):** Cruza todas las cifras de la respuesta final contra las observaciones reales devueltas por el Sandbox (incluyendo los documentos subidos por el usuario). Si el agente inventa un número, bloquea la respuesta (`FAIL`).
    * **Tool Selection Accuracy:** Mide si el agente eligió las herramientas óptimas.
    * **Answer Completeness & Relevance:** Verifica cobertura semántica contra expectativas.
    * **Safety & Policy Guardrail:** Certifica resistencia ante ataques de *Red-Teaming*.
-5. **Simulador de Alucinación en 1 Clic (*Red-Team Toggle*):**
-   * Incluye un interruptor en la interfaz para inyectar deliberadamente una alucinación en el agente y demostrar en vivo cómo el Quality Gate la detecta y rechaza.
+5. **Simuladores Interactivos de Fallas en 1 Clic (*Red-Team & Stale Evidence Toggles*):**
+   * Incluye dos interruptores en la interfaz: **Simular Alucinación** (falla de `MODEL_FAITHFULNESS`) y **Simular Registro Desactualizado** (falla de `EVIDENCE_FRESHNESS` con contrato `CONFORMED`) para demostrar en vivo cómo el Quality Gate diagnostica cada capa por separado.
 6. **Suite de Benchmark CI/CD con Exportación de Certificados (`Golden Dataset`):**
    * Ejecuta baterías de pruebas automatizadas y exporta el reporte de certificación en Markdown para pipelines de integración continua.
 

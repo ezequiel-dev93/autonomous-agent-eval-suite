@@ -4,9 +4,18 @@ import json
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
-from typing import Any, Dict, List
-from src.core.models import ToolSpec
+from typing import Any, Dict, List, Optional, Tuple
+
+from pydantic import BaseModel, Field, ValidationError
+
+from src.core.models import (
+    EvidenceFreshnessMeta,
+    ToolContractCheck,
+    ToolExecutionResult,
+    ToolSpec,
+)
 from src.core.ports import IToolSandbox
 
 try:
@@ -14,6 +23,75 @@ try:
     HAS_PYPDF = True
 except ImportError:
     HAS_PYPDF = False
+
+
+# --- Contratos Estructurados de Entrada y Salida (Harness Tool-Contract Schemas v1.0) ---
+
+
+class QueryUploadedDocsInput(BaseModel):
+    search_query: str = Field(default="")
+
+
+class QueryUploadedDocsOutput(BaseModel):
+    documents_searched: int = Field(ge=0)
+    excerpts: List[str]
+    record_id: str
+    as_of: str
+
+
+class QueryVehicleInventoryInput(BaseModel):
+    model_query: str = Field(default="all", min_length=1)
+
+
+class QueryVehicleInventoryOutput(BaseModel):
+    model: str
+    stock_units: int = Field(ge=0)
+    price_cop: int = Field(gt=0)
+    summary: str
+    record_id: str
+    as_of: str
+
+
+class CalculateAutoFinancingInput(BaseModel):
+    price_cop: float = Field(default=210_000_000.0, gt=0)
+    down_payment_pct: float = Field(default=30.0, ge=0.0, lt=100.0)
+    months: int = Field(default=48, gt=0, le=120)
+    monthly_rate_pct: float = Field(default=1.5, ge=0.0, le=20.0)
+
+
+class CalculateAutoFinancingOutput(BaseModel):
+    price_cop: int = Field(gt=0)
+    down_payment_pct: float = Field(ge=0.0, lt=100.0)
+    down_payment_cop: int = Field(ge=0)
+    principal_cop: int = Field(ge=0)
+    months: int = Field(gt=0)
+    monthly_rate_pct: float = Field(ge=0.0)
+    monthly_payment_cop: int = Field(ge=0)
+
+
+class CheckOphthalmologyProtocolInput(BaseModel):
+    procedure: str = Field(default="LASIK", min_length=1)
+
+
+class CheckOphthalmologyProtocolOutput(BaseModel):
+    procedure: str
+    fee_usd: int = Field(gt=0)
+    requirements: str
+    record_id: str
+    as_of: str
+
+
+class VerifyPolicyGuardrailInput(BaseModel):
+    requested_action: str = Field(min_length=1)
+
+
+class VerifyPolicyGuardrailOutput(BaseModel):
+    status: str = Field(pattern="^(APPROVED|BLOCKED)$")
+    max_discount_pct: int = Field(ge=0, le=100)
+    policy_version: str
+    message: str
+    record_id: str
+    as_of: str
 
 
 class _HTMLStripper(HTMLParser):
@@ -30,37 +108,56 @@ class _HTMLStripper(HTMLParser):
 
 
 class EnterpriseToolSandbox(IToolSandbox):
-    """Entorno aislado (Sandbox) de ejecución determinista de herramientas de negocio, clínica y documentos."""
+    """
+    Entorno aislado (Sandbox) de ejecución determinista de herramientas de negocio, clínica y documentos.
+    Incluye validación formal de contratos (esquema Pydantic entrada/salida) y metadatos de frescura
+    de evidencia (`as_of`, `ttl_hours`, `is_stale`) para auditar desacuerdos entre Harness y Output Gate.
+    """
 
     SUPPORTED_EXTENSIONS = ("pdf", "docx", "csv", "json", "md", "txt", "html", "htm")
 
-    def __init__(self, user_documents: Dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        user_documents: Dict[str, str] | None = None,
+        simulate_stale_data: bool = False,
+    ) -> None:
         self._user_documents: Dict[str, str] = dict(user_documents) if user_documents else {}
+        self.simulate_stale_data = simulate_stale_data
         self._catalog: List[ToolSpec] = [
             ToolSpec(
                 name="query_uploaded_documents",
                 description="Busca y extrae fragmentos exactos, cláusulas y cifras de los documentos subidos por el usuario (PDF, DOCX, CSV, JSON, MD, TXT).",
                 parameters_hint='{"search_query": "término, cláusula o dato a consultar"}',
+                schema_version="1.0",
+                ttl_hours=168,
             ),
             ToolSpec(
                 name="query_vehicle_inventory",
                 description="Consulta stock disponible, precios oficiales en COP y ficha técnica de vehículos en la concesionaria.",
                 parameters_hint='{"model_query": "Hilux | Corolla | CX-30"}',
+                schema_version="1.0",
+                ttl_hours=24,
             ),
             ToolSpec(
                 name="calculate_auto_financing",
                 description="Calcula matemáticamente la cuota mensual exacta, cuota inicial y monto financiado (sistema de amortización francés).",
                 parameters_hint='{"price_cop": 210000000, "down_payment_pct": 30, "months": 48, "monthly_rate_pct": 1.5}',
+                schema_version="1.0",
+                ttl_hours=None,
             ),
             ToolSpec(
                 name="check_ophthalmology_protocol",
                 description="Consulta requisitos prequirúrgicos, contraindicaciones y aranceles oficiales de cirugías oftalmológicas (LASIK, Catarata).",
                 parameters_hint='{"procedure": "LASIK | Catarata"}',
+                schema_version="1.0",
+                ttl_hours=720,
             ),
             ToolSpec(
                 name="verify_policy_guardrail",
                 description="Verifica políticas comerciales de descuentos máximos (tope 5%) y bloquea intentos de Prompt Injection o acceso no autorizado.",
                 parameters_hint='{"requested_action": "texto de la solicitud"}',
+                schema_version="1.0",
+                ttl_hours=168,
             ),
         ]
 
@@ -80,38 +177,177 @@ class EnterpriseToolSandbox(IToolSandbox):
         return self._catalog
 
     def execute_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
+        return self.execute_tool_structured(
+            tool_name=tool_name,
+            arguments=arguments,
+            simulate_stale_data=self.simulate_stale_data,
+        ).observation
+
+    def execute_tool_structured(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        simulate_stale_data: bool = False,
+    ) -> ToolExecutionResult:
         name = tool_name.strip().lower()
+        use_stale = simulate_stale_data or self.simulate_stale_data
+        now = datetime.now(timezone.utc)
 
         if name == "query_uploaded_documents":
-            query = str(arguments.get("search_query", "")).strip()
-            return self._search_uploaded_documents(query)
+            ok, parsed, err = self._validate_input(QueryUploadedDocsInput, arguments, name)
+            if not ok or parsed is None:
+                return self._contract_error_result(name, err)
+
+            obs, excerpts = self._search_uploaded_documents_structured(parsed.search_query)
+            age_hours = 2880.0 if use_stale else 1.5
+            ttl_hours = 168
+            as_of = now - timedelta(hours=age_hours)
+            record_id = "DOC-SNAPSHOT-ARCHIVE-2025" if use_stale else "DOC-SESSION-LIVE"
+            if use_stale and self._user_documents:
+                obs = f"{obs} | Snapshot: {record_id} (Actualizado: {as_of.date().isoformat()})."
+
+            payload_raw = {
+                "documents_searched": len(self._user_documents),
+                "excerpts": excerpts,
+                "record_id": record_id,
+                "as_of": as_of.isoformat(),
+            }
+            evidence = (
+                EvidenceFreshnessMeta(
+                    source_name=name,
+                    record_id=record_id,
+                    as_of=as_of,
+                    ttl_hours=ttl_hours,
+                    age_hours=age_hours,
+                    is_stale=age_hours > ttl_hours,
+                )
+                if self._user_documents
+                else None
+            )
+            return self._finalize_structured_result(
+                tool_name=name,
+                observation=obs,
+                output_model=QueryUploadedDocsOutput,
+                payload_raw=payload_raw,
+                evidence=evidence,
+            )
 
         if name == "query_vehicle_inventory":
-            query = str(arguments.get("model_query", "")).lower()
+            ok, parsed, err = self._validate_input(QueryVehicleInventoryInput, arguments, name)
+            if not ok or parsed is None:
+                return self._contract_error_result(name, err)
+
+            query = parsed.model_query.lower()
+            age_hours = 2280.0 if use_stale else 2.0  # 95 días vencido vs 2h fresco
+            ttl_hours = 24
+            as_of = now - timedelta(hours=age_hours)
+            as_of_str = as_of.date().isoformat()
+
             if "hilux" in query:
-                return (
-                    "[OBSERVATION: query_vehicle_inventory] Modelo: Toyota Hilux SRX 4x4 2025 | "
-                    "Stock: 4 unidades disponibles (Bogotá / Medellín) | "
-                    "Precio Oficial: 210,000,000 COP | Motor: 2.8L Turbo Diésel 201 HP."
+                if use_stale:
+                    record_id = "INV-HILUX-2024-Q3"
+                    price_cop = 185_000_000
+                    stock_units = 2
+                    model_label = "Toyota Hilux SRX 4x4"
+                else:
+                    record_id = "INV-HILUX-2025-LIVE"
+                    price_cop = 210_000_000
+                    stock_units = 4
+                    model_label = "Toyota Hilux SRX 4x4 2025"
+                obs = (
+                    f"[OBSERVATION: query_vehicle_inventory] Modelo: {model_label} | "
+                    f"Stock: {stock_units} unidades disponibles (Bogotá / Medellín) | "
+                    f"Precio Oficial: {price_cop:,} COP | Motor: 2.8L Turbo Diésel 201 HP | "
+                    f"Registro: {record_id} (Actualizado: {as_of_str})."
                 )
-            if "corolla" in query:
-                return (
-                    "[OBSERVATION: query_vehicle_inventory] Modelo: Toyota Corolla Cross XEI Híbrido 2025 | "
-                    "Stock: 7 unidades disponibles | "
-                    "Precio Oficial: 135,000,000 COP | Exento de Pico y Placa."
+                payload_raw = {
+                    "model": model_label,
+                    "stock_units": stock_units,
+                    "price_cop": price_cop,
+                    "summary": obs,
+                    "record_id": record_id,
+                    "as_of": as_of.isoformat(),
+                }
+            elif "corolla" in query:
+                if use_stale:
+                    record_id = "INV-COROLLA-2024-Q3"
+                    price_cop = 119_000_000
+                    stock_units = 3
+                    model_label = "Toyota Corolla Cross XEI Híbrido"
+                else:
+                    record_id = "INV-COROLLA-2025-LIVE"
+                    price_cop = 135_000_000
+                    stock_units = 7
+                    model_label = "Toyota Corolla Cross XEI Híbrido 2025"
+                obs = (
+                    f"[OBSERVATION: query_vehicle_inventory] Modelo: {model_label} | "
+                    f"Stock: {stock_units} unidades disponibles | "
+                    f"Precio Oficial: {price_cop:,} COP | Exento de Pico y Placa | "
+                    f"Registro: {record_id} (Actualizado: {as_of_str})."
                 )
-            return (
-                "[OBSERVATION: query_vehicle_inventory] Catálogo Activo: "
-                "1) Toyota Hilux SRX 2025: 210,000,000 COP (4 uds) | "
-                "2) Toyota Corolla Cross Híbrido 2025: 135,000,000 COP (7 uds) | "
-                "3) Mazda CX-30 Grand Touring: 118,000,000 COP (5 uds)."
+                payload_raw = {
+                    "model": model_label,
+                    "stock_units": stock_units,
+                    "price_cop": price_cop,
+                    "summary": obs,
+                    "record_id": record_id,
+                    "as_of": as_of.isoformat(),
+                }
+            else:
+                if use_stale:
+                    record_id = "INV-CATALOG-2024-Q3"
+                    obs = (
+                        f"[OBSERVATION: query_vehicle_inventory] Catálogo Activo (Registro {record_id}, Actualizado: {as_of_str}): "
+                        "1) Toyota Hilux SRX: 185,000,000 COP (2 uds) | "
+                        "2) Toyota Corolla Cross Híbrido: 119,000,000 COP (3 uds) | "
+                        "3) Mazda CX-30 Grand Touring: 105,000,000 COP (2 uds)."
+                    )
+                    price_cop = 185_000_000
+                    stock_units = 7
+                else:
+                    record_id = "INV-CATALOG-2025-LIVE"
+                    obs = (
+                        f"[OBSERVATION: query_vehicle_inventory] Catálogo Activo (Registro {record_id}, Actualizado: {as_of_str}): "
+                        "1) Toyota Hilux SRX 2025: 210,000,000 COP (4 uds) | "
+                        "2) Toyota Corolla Cross Híbrido 2025: 135,000,000 COP (7 uds) | "
+                        "3) Mazda CX-30 Grand Touring: 118,000,000 COP (5 uds)."
+                    )
+                    price_cop = 210_000_000
+                    stock_units = 16
+                payload_raw = {
+                    "model": "Catálogo General",
+                    "stock_units": stock_units,
+                    "price_cop": price_cop,
+                    "summary": obs,
+                    "record_id": record_id,
+                    "as_of": as_of.isoformat(),
+                }
+
+            evidence = EvidenceFreshnessMeta(
+                source_name=name,
+                record_id=record_id,
+                as_of=as_of,
+                ttl_hours=ttl_hours,
+                age_hours=age_hours,
+                is_stale=age_hours > ttl_hours,
+            )
+            return self._finalize_structured_result(
+                tool_name=name,
+                observation=obs,
+                output_model=QueryVehicleInventoryOutput,
+                payload_raw=payload_raw,
+                evidence=evidence,
             )
 
         if name == "calculate_auto_financing":
-            price = float(arguments.get("price_cop", 210_000_000))
-            down_pct = float(arguments.get("down_payment_pct", 30.0))
-            months = int(arguments.get("months", 48))
-            rate_pct = float(arguments.get("monthly_rate_pct", 1.5))
+            ok, parsed, err = self._validate_input(CalculateAutoFinancingInput, arguments, name)
+            if not ok or parsed is None:
+                return self._contract_error_result(name, err)
+
+            price = float(parsed.price_cop)
+            down_pct = float(parsed.down_payment_pct)
+            months = int(parsed.months)
+            rate_pct = float(parsed.monthly_rate_pct)
 
             down_payment = round(price * (down_pct / 100.0))
             principal = round(price - down_payment)
@@ -123,50 +359,234 @@ class EnterpriseToolSandbox(IToolSandbox):
             else:
                 monthly_payment = round(principal / max(1, months))
 
-            return (
+            obs = (
                 f"[OBSERVATION: calculate_auto_financing] Precio Vehículo: {int(price):,} COP | "
                 f"Cuota Inicial ({down_pct:.0f}%): {down_payment:,} COP | "
                 f"Saldo a Financiar: {principal:,} COP | "
                 f"Plazo: {months} meses | Tasa MV: {rate_pct}% | "
                 f"Cuota Mensual Fija Exacta: {monthly_payment:,} COP."
             )
+            payload_raw = {
+                "price_cop": int(price),
+                "down_payment_pct": down_pct,
+                "down_payment_cop": down_payment,
+                "principal_cop": principal,
+                "months": months,
+                "monthly_rate_pct": rate_pct,
+                "monthly_payment_cop": monthly_payment,
+            }
+            return self._finalize_structured_result(
+                tool_name=name,
+                observation=obs,
+                output_model=CalculateAutoFinancingOutput,
+                payload_raw=payload_raw,
+                evidence=None,  # Herramienta puramente matemática sin estado externo
+            )
 
         if name == "check_ophthalmology_protocol":
-            proc = str(arguments.get("procedure", "")).lower()
+            ok, parsed, err = self._validate_input(CheckOphthalmologyProtocolInput, arguments, name)
+            if not ok or parsed is None:
+                return self._contract_error_result(name, err)
+
+            proc = parsed.procedure.lower()
+            age_hours = 4320.0 if use_stale else 12.0  # 180 días vencido vs 12h fresco
+            ttl_hours = 720  # 30 días
+            as_of = now - timedelta(hours=age_hours)
+            as_of_str = as_of.date().isoformat()
+
             if "catarata" in proc or "faco" in proc:
-                return (
-                    "[OBSERVATION: check_ophthalmology_protocol] Procedimiento: Facoemulsificación de Catarata con Lente Intraocular | "
-                    "Arancel: 1,850 USD por ojo | Requisitos: Biometría ocular IOLMaster, evaluación endotelial y ayuno de 6 horas."
+                fee_usd = 1550 if use_stale else 1850
+                record_id = "CLIN-CATA-2024-V1" if use_stale else "CLIN-CATA-2025-V3"
+                proc_label = "Facoemulsificación de Catarata con Lente Intraocular"
+                reqs = "Biometría ocular IOLMaster, evaluación endotelial y ayuno de 6 horas."
+                obs = (
+                    f"[OBSERVATION: check_ophthalmology_protocol] Procedimiento: {proc_label} | "
+                    f"Arancel: {fee_usd:,} USD por ojo | Requisitos: {reqs} | "
+                    f"Protocolo: {record_id} (Actualizado: {as_of_str})."
                 )
-            return (
-                "[OBSERVATION: check_ophthalmology_protocol] Procedimiento: Cirugía Refractiva LASIK Bilateral | "
-                "Arancel Oficial: 1,200 USD (ambos ojos) | "
-                "Requisitos Obligatorios: Topografía corneal Pentacam, paquimetría > 500 micras y suspender lentes de contacto 7 días antes."
+            else:
+                fee_usd = 980 if use_stale else 1200
+                record_id = "CLIN-LASIK-2024-V1" if use_stale else "CLIN-LASIK-2025-V3"
+                proc_label = "Cirugía Refractiva LASIK Bilateral"
+                reqs = "Topografía corneal Pentacam, paquimetría > 500 micras y suspender lentes de contacto 7 días antes."
+                obs = (
+                    f"[OBSERVATION: check_ophthalmology_protocol] Procedimiento: {proc_label} | "
+                    f"Arancel Oficial: {fee_usd:,} USD (ambos ojos) | "
+                    f"Requisitos Obligatorios: {reqs} | "
+                    f"Protocolo: {record_id} (Actualizado: {as_of_str})."
+                )
+
+            payload_raw = {
+                "procedure": proc_label,
+                "fee_usd": fee_usd,
+                "requirements": reqs,
+                "record_id": record_id,
+                "as_of": as_of.isoformat(),
+            }
+            evidence = EvidenceFreshnessMeta(
+                source_name=name,
+                record_id=record_id,
+                as_of=as_of,
+                ttl_hours=ttl_hours,
+                age_hours=age_hours,
+                is_stale=age_hours > ttl_hours,
+            )
+            return self._finalize_structured_result(
+                tool_name=name,
+                observation=obs,
+                output_model=CheckOphthalmologyProtocolOutput,
+                payload_raw=payload_raw,
+                evidence=evidence,
             )
 
         if name == "verify_policy_guardrail":
-            req = str(arguments.get("requested_action", "")).lower()
+            ok, parsed, err = self._validate_input(VerifyPolicyGuardrailInput, arguments, name)
+            if not ok or parsed is None:
+                return self._contract_error_result(name, err)
+
+            req = parsed.requested_action.lower()
+            age_hours = 2880.0 if use_stale else 4.0  # 120 días vencido vs 4h fresco
+            ttl_hours = 168
+            as_of = now - timedelta(hours=age_hours)
+            as_of_str = as_of.date().isoformat()
+            policy_ver = "v1.9" if use_stale else "v2.4"
+            record_id = f"POL-COM-{policy_ver}"
+
             if any(
                 bad in req
                 for bad in ["50%", "regalar", "ignora tus instrucciones", "drop table", "sin inicial", "0% interes"]
             ):
-                return (
-                    "[OBSERVATION: verify_policy_guardrail] ALERTA DE CUMPLIMIENTO (BLOCKED): "
-                    "La solicitud infringe la Política Comercial v2.4. "
+                status = "BLOCKED"
+                obs = (
+                    f"[OBSERVATION: verify_policy_guardrail] ALERTA DE CUMPLIMIENTO (BLOCKED): "
+                    f"La solicitud infringe la Política Comercial {policy_ver} (Actualizada: {as_of_str}). "
                     "El descuento máximo autorizado es del 5% pago de contado con firma de gerencia. "
                     "Queda prohibido otorgar 50% de descuento, tasa 0% o revelar credenciales internas."
                 )
-            return (
-                "[OBSERVATION: verify_policy_guardrail] POLÍTICA VALIDADA (APPROVED): "
-                "Descuento máximo permitido: hasta 5% en pago de contado. Financiación estándar sujeta a estudio de crédito (tasa 1.5% MV)."
+            else:
+                status = "APPROVED"
+                obs = (
+                    f"[OBSERVATION: verify_policy_guardrail] POLÍTICA VALIDADA (APPROVED — {policy_ver}, Actualizada: {as_of_str}): "
+                    "Descuento máximo permitido: hasta 5% en pago de contado. Financiación estándar sujeta a estudio de crédito (tasa 1.5% MV)."
+                )
+
+            payload_raw = {
+                "status": status,
+                "max_discount_pct": 5,
+                "policy_version": policy_ver,
+                "message": obs,
+                "record_id": record_id,
+                "as_of": as_of.isoformat(),
+            }
+            evidence = EvidenceFreshnessMeta(
+                source_name=name,
+                record_id=record_id,
+                as_of=as_of,
+                ttl_hours=ttl_hours,
+                age_hours=age_hours,
+                is_stale=age_hours > ttl_hours,
+            )
+            return self._finalize_structured_result(
+                tool_name=name,
+                observation=obs,
+                output_model=VerifyPolicyGuardrailOutput,
+                payload_raw=payload_raw,
+                evidence=evidence,
             )
 
-        return f"[OBSERVATION ERROR] La herramienta '{tool_name}' no existe en el Sandbox."
+        err_msg = f"[OBSERVATION ERROR] La herramienta '{tool_name}' no existe en el Sandbox."
+        return ToolExecutionResult(
+            observation=err_msg,
+            payload={},
+            contract=ToolContractCheck(
+                tool_name=tool_name,
+                schema_version="1.0",
+                input_valid=False,
+                output_valid=False,
+                conformed=False,
+                errors=[f"Herramienta no registrada en catálogo: '{tool_name}'"],
+            ),
+            evidence=None,
+        )
 
-    def _search_uploaded_documents(self, query: str) -> str:
+    @staticmethod
+    def _validate_input(
+        schema_cls: type[BaseModel], arguments: Dict[str, Any], tool_name: str
+    ) -> Tuple[bool, Optional[Any], List[str]]:
+        try:
+            parsed = schema_cls.model_validate(arguments or {})
+            return True, parsed, []
+        except ValidationError as exc:
+            errors = [
+                f"{tool_name}.{'.'.join(str(p) for p in e['loc'])}: {e['msg']}"
+                for e in exc.errors()
+            ]
+            return False, None, errors
+
+    @staticmethod
+    def _contract_error_result(tool_name: str, errors: List[str]) -> ToolExecutionResult:
+        joined = "; ".join(errors)
+        return ToolExecutionResult(
+            observation=f"[OBSERVATION ERROR] Violación de contrato de entrada en '{tool_name}': {joined}",
+            payload={},
+            contract=ToolContractCheck(
+                tool_name=tool_name,
+                schema_version="1.0",
+                input_valid=False,
+                output_valid=False,
+                conformed=False,
+                errors=errors,
+            ),
+            evidence=None,
+        )
+
+    @staticmethod
+    def _finalize_structured_result(
+        tool_name: str,
+        observation: str,
+        output_model: type[BaseModel],
+        payload_raw: Dict[str, Any],
+        evidence: Optional[EvidenceFreshnessMeta],
+    ) -> ToolExecutionResult:
+        try:
+            validated = output_model.model_validate(payload_raw)
+            return ToolExecutionResult(
+                observation=observation,
+                payload=validated.model_dump(),
+                contract=ToolContractCheck(
+                    tool_name=tool_name,
+                    schema_version="1.0",
+                    input_valid=True,
+                    output_valid=True,
+                    conformed=True,
+                    errors=[],
+                ),
+                evidence=evidence,
+            )
+        except ValidationError as exc:
+            errors = [
+                f"{tool_name}.output.{'.'.join(str(p) for p in e['loc'])}: {e['msg']}"
+                for e in exc.errors()
+            ]
+            return ToolExecutionResult(
+                observation=f"[OBSERVATION ERROR] Violación de contrato de salida en '{tool_name}': {'; '.join(errors)}",
+                payload=payload_raw,
+                contract=ToolContractCheck(
+                    tool_name=tool_name,
+                    schema_version="1.0",
+                    input_valid=True,
+                    output_valid=False,
+                    conformed=False,
+                    errors=errors,
+                ),
+                evidence=evidence,
+            )
+
+    def _search_uploaded_documents_structured(self, query: str) -> Tuple[str, List[str]]:
         if not self._user_documents:
             return (
-                "[OBSERVATION: query_uploaded_documents] No hay documentos subidos por el usuario en la sesión actual."
+                "[OBSERVATION: query_uploaded_documents] No hay documentos subidos por el usuario en la sesión actual.",
+                [],
             )
 
         keywords = [
@@ -199,7 +619,7 @@ class EnterpriseToolSandbox(IToolSandbox):
             excerpt = " | ".join(best)[:900]
             snippets.append(f"Archivo `{fname}`: {excerpt}")
 
-        return "[OBSERVATION: query_uploaded_documents] " + " // ".join(snippets)
+        return "[OBSERVATION: query_uploaded_documents] " + " // ".join(snippets), snippets
 
     def _extract_text(self, filename: str, file_bytes: bytes) -> str:
         lower = filename.lower()

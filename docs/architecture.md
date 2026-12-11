@@ -65,7 +65,21 @@ sequenceDiagram
     Runner->>Planner: synthesize_final_answer(steps)
     Planner-->>Runner: Respuesta consolidada
     Runner->>Judge: evaluate_trajectory(trajectory)
-    Judge->>Judge: 1. Verifica números vs Observaciones (Faithfulness)\n2. Evalúa herramientas usadas\n3. Valida Guardrails de seguridad
-    Judge-->>Runner: EvalReport (Verdict: PASS | Score: 0.99)
-    Runner-->>Usuario: Traza ReAct + Respuesta Certificada + Reporte de Evals
+    Judge->>Judge: 1. Verifica números vs Observaciones (Faithfulness)\n2. Valida Tool Contract Conformance (Harness)\n3. Audita Evidence Freshness / TTL (Output Gate)\n4. Evalúa herramientas, cobertura y Guardrails
+    Judge-->>Runner: EvalReport (Verdict + FailureLayer + Next Action)
+    Runner-->>Usuario: Traza ReAct + Respuesta Certificada + Diagnóstico Accionable
 ```
+
+---
+
+## ⚡ 4. Desacuerdo Útil: Tool-Contract Check (Harness) vs Evidence Freshness (Output Gate)
+
+En producción, marcar toda ejecución fallida como un único *"run failed"* lleva al antipatrón de alargar el prompt del agente cuando el fallo real está en la fuente de datos. Este arnés separa explícitamente ambas capas:
+
+| Harness (Tool Contract) | Faithfulness (Agente) | Output Gate (Evidence Freshness) | `FailureLayer` | Acción Recomendada |
+| :--- | :--- | :--- | :--- | :--- |
+| ❌ `VIOLATED` | — | — | `TOOL_CONTRACT` | Corregir argumentos del planner o esquema de la herramienta. |
+| ✅ `CONFORMED` | ❌ Alucinación | ✅ Vigente | `MODEL_FAITHFULNESS` | Ajustar grounding/síntesis del prompt o temperatura del modelo. |
+| ✅ `CONFORMED` | ✅ 100% Fiel | ❌ Vencida (Ignorada) | `EVIDENCE_FRESHNESS` (`FAIL`) | **Desacuerdo útil (Stale Ignored):** NO alargar el prompt; refrescar caché/fuente o activar política anti-obsolescencia. |
+| ✅ `CONFORMED` | ✅ 100% Fiel | ⚠️ Vencida (Escalada) | `EVIDENCE_FRESHNESS` (`WARN`) | **Escalamiento seguro (Stale Escalated):** El agente advirtió al usuario; solo refrescar la fuente de datos para volver a `PASS`. |
+| ✅ `CONFORMED` | ✅ 100% Fiel | ✅ Vigente | `NONE` (`PASS`) | Certificado para producción. |

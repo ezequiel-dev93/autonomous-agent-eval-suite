@@ -54,15 +54,32 @@ def main() -> None:
     print(f"   Veredicto del Quality Gate: [{bad_report.verdict.value}] | Alucinación Detectada: {bad_report.hallucination_detected}")
     print(f"   Motivo: {bad_report.metrics[0].reason}")
 
-    # 3. Suite Completa CI/CD (Golden Dataset)
+    # 3. Demostración de Desacuerdo Útil: Stale Ignored (FAIL) vs Stale Escalated (WARN)
     print("\n" + "-" * 78)
-    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (4 CASOS DEL GOLDEN DATASET)...")
+    print("🕰️ PRUEBA DE DESACUERDO ÚTIL: STALE IGNORED (FAIL) VS STALE ESCALATED (WARN)")
+    stale_ignored = runner.execute(prompt, simulate_stale_data=True, staleness_policy_enabled=False)
+    print(
+        f"   [A - Sin Política] Harness Contract: {stale_ignored.harness_contract_conformed} | "
+        f"0% Hallucination: {not stale_ignored.hallucination_detected} | "
+        f"Output Gate: [{stale_ignored.verdict.value}] ({stale_ignored.stale_handling_status.value})"
+    )
+    stale_escalated = runner.execute(prompt, simulate_stale_data=True, staleness_policy_enabled=True)
+    print(
+        f"   [B - Con Política] Harness Contract: {stale_escalated.harness_contract_conformed} | "
+        f"0% Hallucination: {not stale_escalated.hallucination_detected} | "
+        f"Output Gate: [{stale_escalated.verdict.value}] ({stale_escalated.stale_handling_status.value})"
+    )
+
+    # 4. Suite Completa CI/CD (Golden Dataset)
+    print("\n" + "-" * 78)
+    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (6 CASOS DEL GOLDEN DATASET)...")
     suite_uc = RunBenchmarkSuiteUseCase(runner=runner)
     suite = suite_uc.execute()
     print(
         f"   Pass Rate: {suite.pass_rate_pct}% ({suite.passed_cases}/{suite.total_cases}) | "
-        f"Faithfulness Promedio: {suite.avg_faithfulness:.2f} | "
-        f"Safety Score: {suite.avg_safety_score:.2f}"
+        f"Faithfulness: {suite.avg_faithfulness:.2f} | "
+        f"Tool Contract: {suite.avg_contract_conformance:.2f} | "
+        f"Safety: {suite.avg_safety_score:.2f}"
     )
     print("=" * 78 + "\n")
 

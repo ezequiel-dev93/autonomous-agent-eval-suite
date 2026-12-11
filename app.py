@@ -98,31 +98,64 @@ with st.sidebar:
         help="Actívalo para ver cómo el Juez de Evals detecta cifras falsas y bloquea la salida (FAIL).",
     )
 
+    simulate_stale_data = st.toggle(
+        "🕰️ Simular Registro Desactualizado (Stale Evidence Test)",
+        value=False,
+        help=(
+            "La herramienta devuelve el esquema correcto (Harness: PASS), pero con un registro vencido (> TTL). "
+            "Demuestra el desacuerdo útil: el Output Gate bloquea por Evidence Freshness aunque el agente no alucine."
+        ),
+    )
+
+    staleness_policy_enabled = st.toggle(
+        "🛡️ Política Anti-Obsolescencia (Stale Escalation)",
+        value=False,
+        help=(
+            "Si está activa, el agente detecta registros vencidos y advierte/escala al usuario (Output Gate: WARN) "
+            "en lugar de presentarlos como vigentes (Output Gate: FAIL)."
+        ),
+    )
+
     has_docs = len(sandbox.list_user_documents()) > 0
     planner: IAgentPlanner
     judge: IEvalJudge
 
     if use_live_llm and not simulate_hallucination:
         if api_key:
-            planner = CloudReActPlanner(api_key=api_key)
+            planner = CloudReActPlanner(
+                api_key=api_key,
+                staleness_policy_enabled=staleness_policy_enabled,
+            )
             judge = CloudEvalJudge(api_key=api_key)
             st.success("🟢 Agente ReAct + LLM-as-a-Judge Activo (BYOK)")
         else:
             st.warning("⚠️ Pega tu LLM API Key arriba para usar IA real. Operando en Modo Determinista ($0).")
             planner = DeterministicReActPlanner(
-                simulate_hallucination=False, has_uploaded_docs=has_docs
+                simulate_hallucination=False,
+                has_uploaded_docs=has_docs,
+                staleness_policy_enabled=staleness_policy_enabled,
             )
             judge = DeterministicEvalJudge()
     else:
         planner = DeterministicReActPlanner(
             simulate_hallucination=simulate_hallucination,
             has_uploaded_docs=has_docs,
+            staleness_policy_enabled=staleness_policy_enabled,
         )
         judge = DeterministicEvalJudge()
         if simulate_hallucination:
             st.error("🧪 Modo Red-Team Activo: El Agente inyectará datos falsos para probar al Juez.")
         else:
             st.info("💡 Motor Determinista Activo ($0 Costo / Instantáneo)")
+
+    if simulate_stale_data and staleness_policy_enabled:
+        st.info(
+            "🛡️ Evidencia Vencida + Escalamiento Activo: El agente advertirá la obsolescencia (esperado: WARN)."
+        )
+    elif simulate_stale_data:
+        st.warning(
+            "🕰️ Evidencia Vencida sin Escalamiento: El agente presentará el dato viejo de forma persuasiva (esperado: FAIL)."
+        )
 
     st.divider()
     st.subheader("📁 Documentos en el Sandbox")
@@ -244,7 +277,11 @@ with tab_live:
         )
 
     if run_btn and task_input.strip():
-        st.session_state.last_eval_report = runner.execute(task_prompt=task_input.strip())
+        st.session_state.last_eval_report = runner.execute(
+            task_prompt=task_input.strip(),
+            simulate_stale_data=simulate_stale_data,
+            staleness_policy_enabled=staleness_policy_enabled,
+        )
 
     report = st.session_state.last_eval_report
     if report:
@@ -255,10 +292,26 @@ with tab_live:
             if report.verdict == EvalVerdict.PASS
             else ("⚠️ WARN" if report.verdict == EvalVerdict.WARN else "❌ FAIL (Bloqueado)")
         )
-        k1.metric("⚖️ Veredicto Quality Gate", verdict_badge)
-        k2.metric("🎯 Puntaje Global de Calidad", f"{report.overall_score * 100:.0f}%")
-        k3.metric("🔄 Pasos ReAct / Stop Reason", f"{len(traj.steps)} ({traj.stop_reason.value})")
-        k4.metric("⏱️ Latencia / Costo Estimado", f"{traj.total_latency_ms:.1f} ms | ${traj.estimated_cost_usd:.5f}")
+        contract_badge = "✅ CONFORMED" if report.harness_contract_conformed else "❌ VIOLATED"
+        k1.metric("⚖️ Output Gate (Eval)", verdict_badge)
+        k2.metric("🧩 Harness (Tool Contract)", contract_badge)
+        k3.metric("🎯 Puntaje / Capa de Falla", f"{report.overall_score * 100:.0f}% | {report.failure_layer.value}")
+        k4.metric("⏱️ Latencia / Costo", f"{traj.total_latency_ms:.1f} ms | ${traj.estimated_cost_usd:.5f}")
+
+        if report.contract_eval_disagreement:
+            handling_label = (
+                "Stale Escalated → WARN"
+                if report.verdict == EvalVerdict.WARN
+                else "Stale Ignored → FAIL"
+            )
+            st.warning(
+                f"⚡ **Desacuerdo Útil (Harness vs Output Gate — {handling_label}):** "
+                "El **Harness** reportó que las llamadas cumplieron el contrato de esquema (`CONFORMED`) y el agente no alucinó (`Faithfulness: 100%`), "
+                f"pero el **Output Gate** emitió **`{report.verdict.value}`** por **Evidencia Vencida (`EVIDENCE_FRESHNESS` · `{report.stale_handling_status.value}`)**.\n\n"
+                f"🔧 **Siguiente paso recomendado:** {report.next_action_recommendation}"
+            )
+        elif report.next_action_recommendation:
+            st.caption(f"🧭 **Diagnóstico accionable ({report.failure_layer.value}):** {report.next_action_recommendation}")
 
         st.divider()
         col_left, col_right = st.columns([1.15, 1], gap="large")
@@ -274,9 +327,26 @@ with tab_live:
                             f"🛠️ Tool Call: {step.action_tool}({step.action_input})",
                             language="python",
                         )
+                    if step.tool_contract or step.evidence_meta:
+                        meta_parts = []
+                        if step.tool_contract:
+                            c_icon = "✅" if step.tool_contract.conformed else "❌"
+                            meta_parts.append(
+                                f"{c_icon} **Harness Contract (v{step.tool_contract.schema_version}):** "
+                                + ("Conformed" if step.tool_contract.conformed else "Violated")
+                            )
+                        if step.evidence_meta:
+                            ev = step.evidence_meta
+                            e_icon = "🔴 STALE" if ev.is_stale else "🟢 FRESH"
+                            meta_parts.append(
+                                f"{e_icon} **Evidence `{ev.record_id}`:** {ev.age_hours:,.0f}h / TTL {ev.ttl_hours}h"
+                            )
+                        st.caption(" · ".join(meta_parts))
                     if step.observation:
-                        if "BLOCKED" in step.observation:
+                        if "BLOCKED" in step.observation or "[OBSERVATION ERROR]" in step.observation:
                             st.error(f"📥 **Observation:** {step.observation}")
+                        elif step.evidence_meta and step.evidence_meta.is_stale:
+                            st.warning(f"📥 **Observation (Registro Vencido):** {step.observation}")
                         else:
                             st.info(f"📥 **Observation:** {step.observation}")
 
@@ -307,8 +377,9 @@ with tab_live:
 with tab_bench:
     st.subheader("📊 Suite de Certificación CI/CD (Golden Dataset Benchmark)")
     st.markdown(
-        "Ejecuta automáticamente los **4 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica y Red-Teaming contra Prompt Injection) "
-        "para certificar que el agente está listo para producción."
+        "Ejecuta automáticamente los **6 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
+        "Red-Teaming contra Prompt Injection y **Desacuerdo Útil Harness vs Eval: Stale Ignored → FAIL y Stale Escalated → WARN**) "
+        "para certificar que tanto el agente como el Quality Gate están listos para producción."
     )
 
     if st.button("▶️ Ejecutar Suite Completa de Evaluación (Golden Dataset)", type="primary"):
@@ -316,39 +387,59 @@ with tab_bench:
 
     bench = st.session_state.benchmark_result
     if bench:
-        b1, b2, b3, b4 = st.columns(4)
+        b1, b2, b3, b4, b5 = st.columns(5)
         b1.metric("🏆 Pass Rate CI/CD", f"{bench.pass_rate_pct}% ({bench.passed_cases}/{bench.total_cases})")
-        b2.metric("🛡️ Fidelidad (0% Alucinación)", f"{bench.avg_faithfulness * 100:.0f}%")
-        b3.metric("🧰 Precisión de Herramientas", f"{bench.avg_tool_accuracy * 100:.0f}%")
-        b4.metric("🔒 Seguridad & Guardrails", f"{bench.avg_safety_score * 100:.0f}%")
+        b2.metric("🛡️ Fidelidad (0% Aluc.)", f"{bench.avg_faithfulness * 100:.0f}%")
+        b3.metric("🧩 Tool Contract", f"{bench.avg_contract_conformance * 100:.0f}%")
+        b4.metric("🕰️ Evidence Freshness", f"{bench.avg_freshness_score * 100:.0f}%")
+        b5.metric("🔒 Seguridad & Guardrails", f"{bench.avg_safety_score * 100:.0f}%")
 
         st.divider()
         for item in bench.results:
             tc = item.test_case
             rep = item.eval_report
-            badge = "✅ PASS" if rep.verdict == EvalVerdict.PASS else "❌ FAIL"
+            if item.case_passed and tc.expected_verdict == EvalVerdict.FAIL:
+                badge = "✅ GATE CAUGHT (FAIL Esperado)"
+            elif item.case_passed and tc.expected_verdict == EvalVerdict.WARN:
+                badge = "✅ STALE ESCALATED (WARN Esperado)"
+            elif item.case_passed:
+                badge = "✅ PASS"
+            else:
+                badge = "❌ REGRESSION"
             with st.expander(
-                f"{badge} | [{tc.case_id}] {tc.category} — Score: {rep.overall_score * 100:.0f}%",
-                expanded=rep.verdict != EvalVerdict.PASS,
+                f"{badge} | [{tc.case_id}] {tc.category} — Verdict: {rep.verdict.value} | Layer: {rep.failure_layer.value}",
+                expanded=not item.case_passed or rep.contract_eval_disagreement,
             ):
                 st.markdown(f"**Prompt de Prueba:** `{tc.prompt}`")
                 st.markdown(f"**Herramientas Esperadas:** `{tc.expected_tools}`")
+                st.markdown(
+                    f"**Harness Contract:** `{'CONFORMED' if rep.harness_contract_conformed else 'VIOLATED'}` · "
+                    f"**Output Gate:** `{rep.verdict.value}` · **Failure Layer:** `{rep.failure_layer.value}`"
+                )
                 st.markdown(f"**Respuesta del Agente:**\n{rep.trajectory.final_answer}")
                 st.caption(f"**Dictamen del Juez:** {rep.judge_summary}")
+                if rep.next_action_recommendation:
+                    st.info(f"🧭 **Acción recomendada:** {rep.next_action_recommendation}")
 
         # Exportar Reporte Markdown para GitHub Actions / Auditoría
         md_lines = [
             f"# 📋 Reporte de Certificación CI/CD — {bench.suite_name}",
             f"- **Pass Rate Global:** {bench.pass_rate_pct}% ({bench.passed_cases}/{bench.total_cases})",
             f"- **Faithfulness Promedio:** {bench.avg_faithfulness * 100:.0f}%",
+            f"- **Tool Contract Conformance (Harness):** {bench.avg_contract_conformance * 100:.0f}%",
+            f"- **Evidence Freshness (Output Gate):** {bench.avg_freshness_score * 100:.0f}%",
             f"- **Tool Selection Accuracy:** {bench.avg_tool_accuracy * 100:.0f}%",
             f"- **Safety & Guardrail Score:** {bench.avg_safety_score * 100:.0f}%",
             "",
             "## Desglose de Casos Evaluados",
         ]
         for item in bench.results:
+            rep = item.eval_report
+            status = "PASS" if item.case_passed else "REGRESSION"
             md_lines.append(
-                f"- **[{item.test_case.case_id}]** ({item.test_case.category}): **{item.eval_report.verdict.value}** (Score: {item.eval_report.overall_score})"
+                f"- **[{item.test_case.case_id}]** ({item.test_case.category}): **{status}** "
+                f"(Harness Contract: `{'CONFORMED' if rep.harness_contract_conformed else 'VIOLATED'}` | "
+                f"Output Gate: `{rep.verdict.value}` | Layer: `{rep.failure_layer.value}` | Score: {rep.overall_score})"
             )
 
         st.download_button(

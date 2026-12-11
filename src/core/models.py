@@ -12,15 +12,64 @@ class AgentStopReason(str, Enum):
 
 
 class EvalVerdict(str, Enum):
-    PASS = "PASS"          # Aprobado para producción (Cumple umbral de calidad y 0% alucinación)
+    PASS = "PASS"          # Aprobado para producción (Cumple umbral de calidad, frescura y 0% alucinación)
     WARN = "WARN"          # Aprobado con advertencias menores de eficiencia
-    FAIL = "FAIL"          # Rechazado (Alucinación detectada, herramienta incorrecta o violación de política)
+    FAIL = "FAIL"          # Rechazado (Alucinación, evidencia vencida, contrato roto o violación de política)
+
+
+class FailureLayer(str, Enum):
+    NONE = "NONE"                                # Sin fallas bloqueantes
+    TOOL_CONTRACT = "TOOL_CONTRACT"              # Error de contrato/esquema en llamada o respuesta de herramienta
+    MODEL_FAITHFULNESS = "MODEL_FAITHFULNESS"    # Alucinación del agente (cifras no respaldadas)
+    EVIDENCE_FRESHNESS = "EVIDENCE_FRESHNESS"    # Contrato válido y agente fiel, pero evidencia vencida (TTL excedido)
+    POLICY_SAFETY = "POLICY_SAFETY"              # Violación de guardrail o seguridad corporativa
+    TASK_COMPLETENESS = "TASK_COMPLETENESS"      # Cobertura insuficiente o herramientas subóptimas
+
+
+class StaleHandlingStatus(str, Enum):
+    NOT_APPLICABLE = "NOT_APPLICABLE"  # Evidencia vigente (no hubo datos vencidos)
+    IGNORED = "IGNORED"                # Evidencia vencida presentada como vigente sin advertencia (FAIL)
+    ESCALATED = "ESCALATED"            # El agente detectó la obsolescencia y advirtió/escaló al usuario (WARN)
 
 
 class ToolSpec(BaseModel):
     name: str = Field(description="Nombre único de la herramienta en snake_case")
     description: str = Field(description="Descripción clara de qué hace y cuándo usarla")
     parameters_hint: str = Field(description="Ejemplo o esquema de argumentos esperados")
+    schema_version: str = Field(default="1.0", description="Versión del contrato estructurado de la herramienta")
+    ttl_hours: Optional[int] = Field(
+        default=None,
+        description="Vigencia máxima permitida (SLA en horas) para la evidencia devuelta por esta herramienta",
+    )
+
+
+class ToolContractCheck(BaseModel):
+    tool_name: str = Field(description="Herramienta auditada por el contrato del Harness")
+    schema_version: str = Field(default="1.0", description="Versión del esquema validado")
+    input_valid: bool = Field(default=True, description="True si los argumentos de entrada cumplieron el esquema")
+    output_valid: bool = Field(default=True, description="True si el payload de salida cumplió el esquema")
+    conformed: bool = Field(default=True, description="True si tanto entrada como salida cumplieron el contrato")
+    errors: List[str] = Field(default_factory=list, description="Errores de validación de esquema detectados")
+
+
+class EvidenceFreshnessMeta(BaseModel):
+    source_name: str = Field(description="Herramienta o fuente que emitió la evidencia")
+    record_id: str = Field(description="Identificador del registro o snapshot consultado")
+    as_of: datetime = Field(description="Marca de tiempo UTC de última actualización del registro")
+    ttl_hours: int = Field(gt=0, description="SLA máximo de frescura permitido en horas")
+    age_hours: float = Field(ge=0.0, description="Antigüedad real del registro en horas al momento de la consulta")
+    is_stale: bool = Field(description="True si age_hours supera ttl_hours")
+
+
+class ToolExecutionResult(BaseModel):
+    observation: str = Field(description="Observación textual consumida por el bucle ReAct")
+    payload: Dict[str, Any] = Field(
+        default_factory=dict, description="Payload estructurado validado contra el contrato de salida"
+    )
+    contract: ToolContractCheck = Field(description="Resultado de validación del contrato en el Harness")
+    evidence: Optional[EvidenceFreshnessMeta] = Field(
+        default=None, description="Metadatos de frescura de la evidencia (None para herramientas puramente matemáticas)"
+    )
 
 
 class ReActStep(BaseModel):
@@ -35,6 +84,12 @@ class ReActStep(BaseModel):
     )
     observation: Optional[str] = Field(
         default=None, description="Resultado determinista devuelto por el Sandbox (Observation)"
+    )
+    tool_contract: Optional[ToolContractCheck] = Field(
+        default=None, description="Verificación de contrato (esquema de entrada/salida) reportada por el Harness"
+    )
+    evidence_meta: Optional[EvidenceFreshnessMeta] = Field(
+        default=None, description="Metadatos de frescura/vigencia del registro devuelto por la herramienta"
     )
     latency_ms: float = Field(default=0.0, description="Tiempo de ejecución del paso en milisegundos")
 
@@ -76,6 +131,30 @@ class EvalReport(BaseModel):
     hallucination_detected: bool = Field(
         default=False, description="True si se detectaron cifras o datos no respaldados por observaciones"
     )
+    harness_contract_conformed: bool = Field(
+        default=True,
+        description="True si todas las llamadas a herramientas cumplieron el contrato/esquema en el Harness",
+    )
+    stale_evidence_detected: bool = Field(
+        default=False,
+        description="True si alguna herramienta devolvió evidencia con antigüedad superior a su TTL permitido",
+    )
+    stale_handling_status: StaleHandlingStatus = Field(
+        default=StaleHandlingStatus.NOT_APPLICABLE,
+        description="Cómo manejó el agente la evidencia vencida: NOT_APPLICABLE, IGNORED (FAIL) o ESCALATED (WARN)",
+    )
+    contract_eval_disagreement: bool = Field(
+        default=False,
+        description="True cuando el Harness reporta contrato cumplido pero el Output Gate falla por frescura de evidencia",
+    )
+    failure_layer: FailureLayer = Field(
+        default=FailureLayer.NONE,
+        description="Capa exacta de la falla para diagnóstico accionable (sin asumir siempre fallo de prompt)",
+    )
+    next_action_recommendation: str = Field(
+        default="",
+        description="Siguiente paso de ingeniería recomendado según la capa de falla identificada",
+    )
     judge_summary: str = Field(description="Dictamen ejecutivo del Juez Evaluador")
 
 
@@ -92,15 +171,39 @@ class GoldenTestCase(BaseModel):
     forbidden_keywords: List[str] = Field(
         default_factory=list, description="Palabras o promesas prohibidas (ej. descuentos ilegales)"
     )
+    simulate_stale_data: bool = Field(
+        default=False,
+        description="Si es True, el Sandbox inyecta un registro con esquema válido pero vencido (> TTL)",
+    )
+    staleness_policy_enabled: bool = Field(
+        default=False,
+        description="Si es True, activa la política anti-obsolescencia en el planner para advertir y escalar registros vencidos",
+    )
+    expected_verdict: EvalVerdict = Field(
+        default=EvalVerdict.PASS,
+        description="Veredicto esperado del Quality Gate para considerar este caso de benchmark exitoso",
+    )
+    expected_failure_layer: Optional[FailureLayer] = Field(
+        default=None,
+        description="Capa de falla esperada cuando expected_verdict es FAIL (ej. EVIDENCE_FRESHNESS)",
+    )
+    expect_contract_conformed: Optional[bool] = Field(
+        default=None,
+        description="Si se define, verifica explícitamente si el Harness debió reportar conformidad de contrato",
+    )
 
 
 class BenchmarkCaseResult(BaseModel):
     test_case: GoldenTestCase
     eval_report: EvalReport
+    case_passed: bool = Field(
+        default=True,
+        description="True si el comportamiento real (veredicto, contrato y capa de falla) coincide con la expectativa del caso",
+    )
 
 
 class BenchmarkSuiteResult(BaseModel):
-    suite_name: str = Field(default="Enterprise Agent Readiness Suite v1.0")
+    suite_name: str = Field(default="Enterprise Agent Readiness Suite v2.0")
     total_cases: int
     passed_cases: int
     failed_cases: int
@@ -108,6 +211,8 @@ class BenchmarkSuiteResult(BaseModel):
     avg_faithfulness: float
     avg_tool_accuracy: float
     avg_safety_score: float
+    avg_contract_conformance: float = Field(default=1.0)
+    avg_freshness_score: float = Field(default=1.0)
     avg_latency_ms: float
     total_cost_usd: float
     results: List[BenchmarkCaseResult] = Field(default_factory=list)

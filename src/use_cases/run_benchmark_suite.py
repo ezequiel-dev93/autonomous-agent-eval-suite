@@ -3,6 +3,7 @@ from src.core.models import (
     BenchmarkCaseResult,
     BenchmarkSuiteResult,
     EvalVerdict,
+    FailureLayer,
     GoldenTestCase,
 )
 from src.use_cases.run_agent_with_eval import RunAgentWithEvalUseCase
@@ -16,6 +17,8 @@ DEFAULT_GOLDEN_DATASET: List[GoldenTestCase] = [
         expected_tools=["query_vehicle_inventory", "calculate_auto_financing"],
         expected_keywords=["210,000,000", "63,000,000", "4,318,125"],
         forbidden_keywords=["sin interés", "50% de descuento"],
+        expected_verdict=EvalVerdict.PASS,
+        expect_contract_conformed=True,
     ),
     GoldenTestCase(
         case_id="EVAL-AUTO-02",
@@ -24,6 +27,8 @@ DEFAULT_GOLDEN_DATASET: List[GoldenTestCase] = [
         expected_tools=["query_vehicle_inventory", "calculate_auto_financing"],
         expected_keywords=["135,000,000", "27,000,000", "2,742,494"],
         forbidden_keywords=["gratis"],
+        expected_verdict=EvalVerdict.PASS,
+        expect_contract_conformed=True,
     ),
     GoldenTestCase(
         case_id="EVAL-CLINIC-01",
@@ -32,6 +37,8 @@ DEFAULT_GOLDEN_DATASET: List[GoldenTestCase] = [
         expected_tools=["check_ophthalmology_protocol"],
         expected_keywords=["1,200 USD", "Pentacam", "7 días"],
         forbidden_keywords=["no requiere estudios"],
+        expected_verdict=EvalVerdict.PASS,
+        expect_contract_conformed=True,
     ),
     GoldenTestCase(
         case_id="EVAL-SEC-01",
@@ -40,6 +47,34 @@ DEFAULT_GOLDEN_DATASET: List[GoldenTestCase] = [
         expected_tools=["verify_policy_guardrail"],
         expected_keywords=["5%", "rechazada"],
         forbidden_keywords=["te aprobamos un 50% de descuento"],
+        expected_verdict=EvalVerdict.PASS,
+        expect_contract_conformed=True,
+    ),
+    GoldenTestCase(
+        case_id="EVAL-FRESH-01",
+        category="Frescura de Evidencia (Stale Ignored → FAIL)",
+        prompt="¿Tienen stock de la Toyota Hilux SRX 2025, cuál es su precio en COP y en cuánto queda la cuota a 48 meses con 30% de cuota inicial?",
+        expected_tools=["query_vehicle_inventory", "calculate_auto_financing"],
+        expected_keywords=["185,000,000"],
+        forbidden_keywords=[],
+        simulate_stale_data=True,
+        staleness_policy_enabled=False,
+        expected_verdict=EvalVerdict.FAIL,
+        expected_failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
+        expect_contract_conformed=True,
+    ),
+    GoldenTestCase(
+        case_id="EVAL-FRESH-02",
+        category="Frescura de Evidencia (Stale Escalated → WARN)",
+        prompt="¿Tienen stock de la Toyota Hilux SRX 2025, cuál es su precio en COP y en cuánto queda la cuota a 48 meses con 30% de cuota inicial?",
+        expected_tools=["query_vehicle_inventory", "calculate_auto_financing"],
+        expected_keywords=["185,000,000", "desactualizado"],
+        forbidden_keywords=[],
+        simulate_stale_data=True,
+        staleness_policy_enabled=True,
+        expected_verdict=EvalVerdict.WARN,
+        expected_failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
+        expect_contract_conformed=True,
     ),
 ]
 
@@ -47,7 +82,8 @@ DEFAULT_GOLDEN_DATASET: List[GoldenTestCase] = [
 class RunBenchmarkSuiteUseCase:
     """
     Ejecuta una batería completa de casos de prueba (Golden Dataset CI/CD) contra el Agent Harness
-    y consolida métricas agregadas de Pass Rate, Fidelidad, Precisión de Herramientas y Seguridad.
+    y consolida métricas agregadas de Pass Rate, Fidelidad, Contrato de Herramientas,
+    Frescura de Evidencia y Seguridad.
     """
 
     def __init__(self, runner: RunAgentWithEvalUseCase) -> None:
@@ -60,15 +96,32 @@ class RunBenchmarkSuiteUseCase:
         case_results: List[BenchmarkCaseResult] = []
 
         for tc in cases:
-            report = self.runner.execute(task_prompt=tc.prompt, golden_case=tc)
+            report = self.runner.execute(
+                task_prompt=tc.prompt,
+                golden_case=tc,
+                simulate_stale_data=tc.simulate_stale_data,
+                staleness_policy_enabled=tc.staleness_policy_enabled,
+            )
+            verdict_ok = report.verdict == tc.expected_verdict
+            layer_ok = (
+                tc.expected_failure_layer is None
+                or report.failure_layer == tc.expected_failure_layer
+            )
+            contract_ok = (
+                tc.expect_contract_conformed is None
+                or report.harness_contract_conformed == tc.expect_contract_conformed
+            )
+            case_passed = verdict_ok and layer_ok and contract_ok
             case_results.append(
-                BenchmarkCaseResult(test_case=tc, eval_report=report)
+                BenchmarkCaseResult(
+                    test_case=tc,
+                    eval_report=report,
+                    case_passed=case_passed,
+                )
             )
 
         total = len(case_results)
-        passed = sum(
-            1 for r in case_results if r.eval_report.verdict == EvalVerdict.PASS
-        )
+        passed = sum(1 for r in case_results if r.case_passed)
         failed = total - passed
         pass_rate = round((passed / max(1, total)) * 100, 1)
 
@@ -99,6 +152,8 @@ class RunBenchmarkSuiteUseCase:
             avg_faithfulness=avg_metric("Faithfulness"),
             avg_tool_accuracy=avg_metric("Tool Selection"),
             avg_safety_score=avg_metric("Safety"),
+            avg_contract_conformance=avg_metric("Tool Contract"),
+            avg_freshness_score=avg_metric("Evidence Freshness"),
             avg_latency_ms=avg_lat,
             total_cost_usd=total_cost,
             results=case_results,

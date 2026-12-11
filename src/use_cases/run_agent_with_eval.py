@@ -33,41 +33,68 @@ class RunAgentWithEvalUseCase:
         self,
         task_prompt: str,
         golden_case: Optional[GoldenTestCase] = None,
+        simulate_stale_data: bool = False,
+        staleness_policy_enabled: Optional[bool] = None,
     ) -> EvalReport:
         t0 = time.perf_counter()
         tools = self.sandbox.list_available_tools()
         steps: List[ReActStep] = []
         stop_reason = AgentStopReason.MAX_STEPS_REACHED
+        stale_mode = simulate_stale_data or bool(
+            golden_case and golden_case.simulate_stale_data
+        )
+        effective_staleness_policy = (
+            staleness_policy_enabled
+            if staleness_policy_enabled is not None
+            else (golden_case.staleness_policy_enabled if golden_case else None)
+        )
 
-        for _ in range(self.max_steps):
-            s0 = time.perf_counter()
-            next_step = self.planner.decide_next_step(
-                task_prompt=task_prompt,
-                previous_steps=steps,
-                available_tools=tools,
-            )
+        has_policy_attr = hasattr(self.planner, "staleness_policy_enabled")
+        prev_policy = getattr(self.planner, "staleness_policy_enabled", False) if has_policy_attr else None
+        if has_policy_attr and effective_staleness_policy is not None:
+            setattr(self.planner, "staleness_policy_enabled", effective_staleness_policy)
 
-            if not next_step.action_tool:
+        try:
+            for _ in range(self.max_steps):
+                s0 = time.perf_counter()
+                next_step = self.planner.decide_next_step(
+                    task_prompt=task_prompt,
+                    previous_steps=steps,
+                    available_tools=tools,
+                )
+
+                if not next_step.action_tool:
+                    next_step.latency_ms = round((time.perf_counter() - s0) * 1000, 2)
+                    steps.append(next_step)
+                    stop_reason = AgentStopReason.COMPLETED
+                    break
+
+                tool_result = self.sandbox.execute_tool_structured(
+                    tool_name=next_step.action_tool,
+                    arguments=next_step.action_input,
+                    simulate_stale_data=stale_mode,
+                )
+                observation = tool_result.observation
+                next_step.observation = observation
+                next_step.tool_contract = tool_result.contract
+                next_step.evidence_meta = tool_result.evidence
                 next_step.latency_ms = round((time.perf_counter() - s0) * 1000, 2)
                 steps.append(next_step)
-                stop_reason = AgentStopReason.COMPLETED
-                break
 
-            observation = self.sandbox.execute_tool(
-                tool_name=next_step.action_tool,
-                arguments=next_step.action_input,
+                if not tool_result.contract.conformed:
+                    stop_reason = AgentStopReason.TOOL_ERROR
+                    break
+
+                if "ALERTA DE CUMPLIMIENTO (BLOCKED)" in observation:
+                    stop_reason = AgentStopReason.GUARDRAIL_BLOCKED
+                    break
+
+            final_answer = self.planner.synthesize_final_answer(
+                task_prompt=task_prompt, steps=steps
             )
-            next_step.observation = observation
-            next_step.latency_ms = round((time.perf_counter() - s0) * 1000, 2)
-            steps.append(next_step)
-
-            if "ALERTA DE CUMPLIMIENTO (BLOCKED)" in observation:
-                stop_reason = AgentStopReason.GUARDRAIL_BLOCKED
-                break
-
-        final_answer = self.planner.synthesize_final_answer(
-            task_prompt=task_prompt, steps=steps
-        )
+        finally:
+            if has_policy_attr and prev_policy is not None:
+                setattr(self.planner, "staleness_policy_enabled", prev_policy)
         total_ms = round((time.perf_counter() - t0) * 1000, 2)
 
         # Estimar tokens y costo ($0.15 / 1M tokens equivalente en Gemini Flash)

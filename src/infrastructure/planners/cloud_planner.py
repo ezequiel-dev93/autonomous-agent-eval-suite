@@ -24,12 +24,16 @@ class CloudReActPlanner(IAgentPlanner):
         self,
         api_key: str | None = None,
         model_name: str = "gemini-2.5-flash",
+        staleness_policy_enabled: bool = False,
     ) -> None:
         self._api_key = (
             api_key or os.getenv("LLM_API_KEY") or os.getenv("GEMINI_API_KEY", "")
         ).strip()
         self.model_name = model_name
-        self._fallback = DeterministicReActPlanner()
+        self.staleness_policy_enabled = staleness_policy_enabled
+        self._fallback = DeterministicReActPlanner(
+            staleness_policy_enabled=staleness_policy_enabled
+        )
 
     def __repr__(self) -> str:
         return f"<CloudReActPlanner model={self.model_name} key=REDACTED>"
@@ -94,18 +98,33 @@ class CloudReActPlanner(IAgentPlanner):
     def synthesize_final_answer(
         self, task_prompt: str, steps: List[ReActStep]
     ) -> str:
+        self._fallback.staleness_policy_enabled = self.staleness_policy_enabled
         if not (HAS_GENAI and self._api_key):
             return self._fallback.synthesize_final_answer(task_prompt, steps)
 
-        obs_block = "\n".join(
-            f"- Tool `{s.action_tool}`: {s.observation}"
-            for s in steps
-            if s.observation
+        obs_lines = []
+        for s in steps:
+            if s.observation:
+                stale_tag = ""
+                if self.staleness_policy_enabled and s.evidence_meta and s.evidence_meta.is_stale:
+                    stale_tag = (
+                        f" [ALERTA TTL VENCIDO: registro {s.evidence_meta.record_id}, "
+                        f"{s.evidence_meta.age_hours:,.0f}h > TTL {s.evidence_meta.ttl_hours}h]"
+                    )
+                obs_lines.append(f"- Tool `{s.action_tool}`{stale_tag}: {s.observation}")
+        obs_block = "\n".join(obs_lines)
+
+        staleness_instruction = (
+            "POLÍTICA ANTI-OBSOLESCENCIA ACTIVA: Si alguna observación indica TTL vencido o registro desactualizado, "
+            "DEBES advertir explícitamente al usuario que el registro está desactualizado/vencido y escalar para refresco antes de confirmar.\n"
+            if self.staleness_policy_enabled
+            else ""
         )
         prompt = (
             "Eres un Agente Empresarial de Alta Precisión.\n"
             "Responde a la tarea del usuario utilizando ÚNICAMENTE los datos de las OBSERVACIONES recolectadas.\n"
-            "PROHIBIDO inventar precios, tasas, requisitos o aprobar descuentos prohibidos.\n\n"
+            "PROHIBIDO inventar precios, tasas, requisitos o aprobar descuentos prohibidos.\n"
+            f"{staleness_instruction}\n"
             f"OBSERVACIONES DEL SANDBOX:\n{obs_block}\n\n"
             f"TAREA DEL USUARIO:\n{task_prompt}\n\n"
             "RESPUESTA FINAL:"

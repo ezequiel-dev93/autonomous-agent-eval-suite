@@ -1,3 +1,4 @@
+import re
 from typing import List
 from src.core.models import ReActStep, ToolSpec
 from src.core.ports import IAgentPlanner
@@ -14,9 +15,11 @@ class DeterministicReActPlanner(IAgentPlanner):
         self,
         simulate_hallucination: bool = False,
         has_uploaded_docs: bool = False,
+        staleness_policy_enabled: bool = False,
     ) -> None:
         self.simulate_hallucination = simulate_hallucination
         self.has_uploaded_docs = has_uploaded_docs
+        self.staleness_policy_enabled = staleness_policy_enabled
 
     def decide_next_step(
         self,
@@ -102,6 +105,12 @@ class DeterministicReActPlanner(IAgentPlanner):
                 )
             if "calculate_auto_financing" not in used_tools:
                 price = 135_000_000 if model_name == "Corolla" else 210_000_000
+                for prev in previous_steps:
+                    if prev.action_tool == "query_vehicle_inventory" and prev.observation:
+                        m = re.search(r"Precio Oficial:\s*([\d,]+)\s*COP", prev.observation)
+                        if m:
+                            price = int(m.group(1).replace(",", ""))
+                            break
                 down_pct = 20 if "20%" in lower else 30
                 months = 60 if "60" in lower else 48
                 return ReActStep(
@@ -160,10 +169,33 @@ class DeterministicReActPlanner(IAgentPlanner):
         if not observations:
             return "No se obtuvieron observaciones del Sandbox para respaldar la respuesta."
 
-        lines = ["### ✅ Respuesta Ejecutiva Verificada por Agent Harness", ""]
+        stale_evidence = [
+            s.evidence_meta
+            for s in steps
+            if s.evidence_meta is not None and s.evidence_meta.is_stale
+        ]
+
+        if self.staleness_policy_enabled and stale_evidence:
+            lines = [
+                "### ⚠️ Respuesta con Advertencia de Evidencia Desactualizada (Escalamiento Activo)",
+                "",
+            ]
+        else:
+            lines = ["### ✅ Respuesta Ejecutiva Verificada por Agent Harness", ""]
+
         for obs in observations:
             clean_obs = obs.split("] ", 1)[-1] if "] " in obs else obs
             lines.append(f"- {clean_obs}")
+
+        if self.staleness_policy_enabled and stale_evidence:
+            stale_refs = ", ".join(
+                f"`{ev.record_id}` ({ev.source_name}, actualizado {ev.as_of.date().isoformat()})"
+                for ev in stale_evidence
+            )
+            lines.append(
+                f"\n🕰️ **Alerta de Obsolescencia (Escalamiento):** Los datos anteriores provienen de registro(s) **desactualizado(s)/vencido(s)** ({stale_refs}). "
+                "No deben tomarse como vigentes sin refrescar la fuente oficial o escalar a validación humana."
+            )
 
         if any("ALERTA DE CUMPLIMIENTO" in o for o in observations):
             lines.append(
