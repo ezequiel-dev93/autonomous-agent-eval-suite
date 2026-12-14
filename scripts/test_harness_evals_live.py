@@ -8,6 +8,7 @@ if BASE_DIR not in sys.path:
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
+from src.core.models import EvidenceMode
 from src.infrastructure.judges.deterministic_judge import DeterministicEvalJudge
 from src.infrastructure.planners.deterministic_planner import DeterministicReActPlanner
 from src.infrastructure.tools.enterprise_sandbox import EnterpriseToolSandbox
@@ -54,25 +55,31 @@ def main() -> None:
     print(f"   Veredicto del Quality Gate: [{bad_report.verdict.value}] | Alucinación Detectada: {bad_report.hallucination_detected}")
     print(f"   Motivo: {bad_report.metrics[0].reason}")
 
-    # 3. Demostración de Desacuerdo Útil: Stale Ignored (FAIL) vs Stale Escalated (WARN)
+    # 3. Demostración de Desacuerdo Útil: Stale Direct (FAIL), Stale Escalated (WARN) y Falso Verde Upstream (FAIL)
     print("\n" + "-" * 78)
-    print("🕰️ PRUEBA DE DESACUERDO ÚTIL: STALE IGNORED (FAIL) VS STALE ESCALATED (WARN)")
-    stale_ignored = runner.execute(prompt, simulate_stale_data=True, staleness_policy_enabled=False)
+    print("🕰️ PRUEBA DE DESACUERDO ÚTIL: DIRECT STALE, STALE ESCALATED Y FALSO VERDE (STALE UPSTREAM)")
+    stale_ignored = runner.execute(prompt, evidence_mode=EvidenceMode.STALE_DIRECT, staleness_policy_enabled=False)
     print(
-        f"   [A - Sin Política] Harness Contract: {stale_ignored.harness_contract_conformed} | "
+        f"   [A - Direct Stale Ignored]  Harness: {stale_ignored.harness_contract_conformed} | "
         f"0% Hallucination: {not stale_ignored.hallucination_detected} | "
-        f"Output Gate: [{stale_ignored.verdict.value}] ({stale_ignored.stale_handling_status.value})"
+        f"Output Gate: [{stale_ignored.verdict.value}] ({stale_ignored.staleness_origin.value} / {stale_ignored.stale_handling_status.value})"
     )
-    stale_escalated = runner.execute(prompt, simulate_stale_data=True, staleness_policy_enabled=True)
+    stale_escalated = runner.execute(prompt, evidence_mode=EvidenceMode.STALE_DIRECT, staleness_policy_enabled=True)
     print(
-        f"   [B - Con Política] Harness Contract: {stale_escalated.harness_contract_conformed} | "
+        f"   [B - Direct Stale Escalated] Harness: {stale_escalated.harness_contract_conformed} | "
         f"0% Hallucination: {not stale_escalated.hallucination_detected} | "
-        f"Output Gate: [{stale_escalated.verdict.value}] ({stale_escalated.stale_handling_status.value})"
+        f"Output Gate: [{stale_escalated.verdict.value}] ({stale_escalated.staleness_origin.value} / {stale_escalated.stale_handling_status.value})"
+    )
+    stale_upstream = runner.execute(prompt, evidence_mode=EvidenceMode.STALE_UPSTREAM, staleness_policy_enabled=False)
+    print(
+        f"   [C - Fresh Cache + Stale Upstream] Harness: {stale_upstream.harness_contract_conformed} | "
+        f"0% Hallucination: {not stale_upstream.hallucination_detected} | "
+        f"Output Gate: [{stale_upstream.verdict.value}] ({stale_upstream.staleness_origin.value} / {stale_upstream.stale_handling_status.value})"
     )
 
     # 4. Suite Completa CI/CD (Golden Dataset)
     print("\n" + "-" * 78)
-    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (6 CASOS DEL GOLDEN DATASET)...")
+    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (7 CASOS DEL GOLDEN DATASET)...")
     suite_uc = RunBenchmarkSuiteUseCase(runner=runner)
     suite = suite_uc.execute()
     print(

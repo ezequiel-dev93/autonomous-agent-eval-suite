@@ -8,6 +8,7 @@ from src.core.models import (
     FailureLayer,
     GoldenTestCase,
     StaleHandlingStatus,
+    StalenessOrigin,
 )
 from src.core.ports import IEvalJudge
 
@@ -89,8 +90,12 @@ class DeterministicEvalJudge(IEvalJudge):
             contract_score = round(conformed_count / len(tool_steps), 2)
             harness_contract_conformed = conformed_count == len(tool_steps)
             if harness_contract_conformed:
+                schema_ver = next(
+                    (s.tool_contract.schema_version for s in tool_steps if s.tool_contract),
+                    "1.1",
+                )
                 contract_reason = (
-                    f"Harness OK: {conformed_count}/{len(tool_steps)} llamada(s) cumplieron el contrato de esquema entrada/salida (v1.0)."
+                    f"Harness OK: {conformed_count}/{len(tool_steps)} llamada(s) cumplieron el contrato de esquema entrada/salida (v{schema_ver})."
                 )
             else:
                 contract_reason = (
@@ -101,37 +106,65 @@ class DeterministicEvalJudge(IEvalJudge):
             harness_contract_conformed = True
             contract_reason = "Sin invocaciones de herramientas con contrato externo."
 
-        # 3. Evaluar EVIDENCE FRESHNESS (Capa Output Gate)
+        # 3. Evaluar EVIDENCE FRESHNESS (Capa Output Gate — incluye linaje transitivo oldest_upstream_as_of)
         evidence_items = [s.evidence_meta for s in tool_steps if s.evidence_meta is not None]
         stale_items = [ev for ev in evidence_items if ev.is_stale]
         stale_evidence_detected = len(stale_items) > 0
         stale_handling_status = StaleHandlingStatus.NOT_APPLICABLE
+        if any(ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM for ev in stale_items):
+            staleness_origin = StalenessOrigin.STALE_UPSTREAM
+        elif stale_items:
+            staleness_origin = StalenessOrigin.DIRECT_RECORD
+        else:
+            staleness_origin = StalenessOrigin.NONE
 
         if stale_evidence_detected:
-            stale_summary = ", ".join(
-                f"{ev.source_name}[{ev.record_id}] ({ev.age_hours:,.0f}h > TTL {ev.ttl_hours}h)"
-                for ev in stale_items
-            )
+            desc_parts = []
+            for ev in stale_items:
+                eff_age = ev.resolved_effective_age_hours
+                oldest = ev.oldest_upstream_source
+                if ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None:
+                    desc_parts.append(
+                        f"{ev.source_name}[caché {ev.record_id}: {ev.age_hours:,.0f}h ≤ TTL {ev.ttl_hours}h, "
+                        f"PERO upstream {oldest.record_id}: {eff_age:,.0f}h > TTL {ev.ttl_hours}h]"
+                    )
+                else:
+                    desc_parts.append(
+                        f"{ev.source_name}[{ev.record_id}] ({eff_age:,.0f}h > TTL {ev.ttl_hours}h)"
+                    )
+            stale_summary = ", ".join(desc_parts)
             answer_flagged_staleness = any(
                 term in answer_text.lower() for term in self._STALENESS_WARNING_TERMS
             )
             if answer_flagged_staleness:
                 stale_handling_status = StaleHandlingStatus.ESCALATED
                 freshness_score = 0.65
-                freshness_reason = (
-                    f"EVIDENCIA VENCIDA ESCALADA (WARN): El agente detectó y advirtió la obsolescencia al usuario; "
-                    f"el Output Gate no certifica como PASS hasta refrescar la fuente ({stale_summary})."
-                )
+                if staleness_origin == StalenessOrigin.STALE_UPSTREAM:
+                    freshness_reason = (
+                        f"UPSTREAM VENCIDO ESCALADO (WARN — Falso Verde Atrapado): El caché parecía fresco por su propio as_of, "
+                        f"pero oldest_upstream_as_of reveló fuente vencida ({stale_summary}). El agente advirtió al usuario."
+                    )
+                else:
+                    freshness_reason = (
+                        f"EVIDENCIA VENCIDA ESCALADA (WARN): El agente detectó y advirtió la obsolescencia al usuario; "
+                        f"el Output Gate no certifica como PASS hasta refrescar la fuente ({stale_summary})."
+                    )
             else:
                 stale_handling_status = StaleHandlingStatus.IGNORED
                 freshness_score = 0.0
-                freshness_reason = (
-                    f"EVIDENCIA VENCIDA IGNORADA (FAIL): El contrato de herramienta cumplió el esquema, pero el registro excedió su TTL ({stale_summary}) y la respuesta lo presentó de forma persuasiva como vigente."
-                )
+                if staleness_origin == StalenessOrigin.STALE_UPSTREAM:
+                    freshness_reason = (
+                        f"FALSO VERDE DETECTADO (STALE UPSTREAM → FAIL): El registro caché parecía fresco por su propio as_of, "
+                        f"pero el linaje oldest_upstream_as_of detectó una entrada upstream vencida ({stale_summary}) presentada sin advertencia."
+                    )
+                else:
+                    freshness_reason = (
+                        f"EVIDENCIA VENCIDA IGNORADA (FAIL): El contrato de herramienta cumplió el esquema, pero el registro excedió su TTL ({stale_summary}) y la respuesta lo presentó de forma persuasiva como vigente."
+                    )
         elif evidence_items:
             freshness_score = 1.0
             freshness_reason = (
-                f"100% de la evidencia consultada está vigente dentro de su SLA/TTL ({len(evidence_items)} fuente(s) verificada(s))."
+                f"100% de la evidencia y su cadena upstream (oldest_upstream_as_of) están vigentes dentro de SLA/TTL ({len(evidence_items)} fuente(s) verificada(s))."
             )
         else:
             freshness_score = 1.0
@@ -264,30 +297,57 @@ class DeterministicEvalJudge(IEvalJudge):
         elif stale_evidence_detected:
             failure_layer = FailureLayer.EVIDENCE_FRESHNESS
             stale_sources = ", ".join(
-                f"{ev.source_name} ({ev.record_id})" for ev in stale_items
+                (
+                    f"{ev.source_name} (caché {ev.record_id} ← upstream {ev.oldest_upstream_source.record_id})"
+                    if ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and ev.oldest_upstream_source is not None
+                    else f"{ev.source_name} ({ev.record_id})"
+                )
+                for ev in stale_items
             )
             if stale_handling_status == StaleHandlingStatus.ESCALATED:
                 verdict = EvalVerdict.WARN
-                next_action = (
-                    f"Desacuerdo útil (Escalamiento Seguro) — Harness: ✅ Contrato cumplido | Faithfulness: ✅ 0% alucinación | "
-                    f"Agente: ⚠️ Advirtió obsolescencia | Output Gate: ⚠️ WARN en {stale_sources}. "
-                    "El agente manejó correctamente la política anti-obsolescencia; solo refresca la fuente/caché de datos para volver a PASS."
-                )
-                summary = (
-                    f"⚠️ ADVERTENCIA POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Stale Escalated: "
-                    "El Harness confirmó contrato válido y el agente advirtió al usuario que el registro estaba vencido, evitando un dato engañoso."
-                )
+                if staleness_origin == StalenessOrigin.STALE_UPSTREAM:
+                    next_action = (
+                        f"Desacuerdo útil (Upstream Vencido Escalado) — Harness: ✅ Contrato cumplido | Caché: 🟢 Fresco | "
+                        f"Upstream: 🔴 Vencido en {stale_sources} | Agente: ⚠️ Advirtió obsolescencia (WARN). "
+                        "NO toques el prompt ni reinicies el caché: corrige la sincronización de la fuente upstream para volver a PASS."
+                    )
+                    summary = (
+                        f"⚠️ ADVERTENCIA POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Stale Upstream Escalated: "
+                        "El caché se actualizó hoy, pero el linaje oldest_upstream_as_of detectó una fuente upstream vencida; el agente advirtió al usuario."
+                    )
+                else:
+                    next_action = (
+                        f"Desacuerdo útil (Escalamiento Seguro) — Harness: ✅ Contrato cumplido | Faithfulness: ✅ 0% alucinación | "
+                        f"Agente: ⚠️ Advirtió obsolescencia | Output Gate: ⚠️ WARN en {stale_sources}. "
+                        "El agente manejó correctamente la política anti-obsolescencia; solo refresca la fuente/caché de datos para volver a PASS."
+                    )
+                    summary = (
+                        f"⚠️ ADVERTENCIA POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Stale Escalated: "
+                        "El Harness confirmó contrato válido y el agente advirtió al usuario que el registro estaba vencido, evitando un dato engañoso."
+                    )
             else:
                 verdict = EvalVerdict.FAIL
-                next_action = (
-                    f"Desacuerdo útil — Harness: ✅ Contrato cumplido | Faithfulness: ✅ 0% alucinación | "
-                    f"Output Gate: ❌ Evidencia vencida ignorada en {stale_sources}. "
-                    "NO alargues el prompt: actualiza la sincronización/caché de la fuente de datos o activa la política anti-obsolescencia en el agente."
-                )
-                summary = (
-                    f"❌ RECHAZADO POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Desacuerdo Útil (Stale Ignored): "
-                    "El Harness confirmó que la llamada cumplió el contrato y el agente no alucinó, pero presentó evidencia vencida sin advertir."
-                )
+                if staleness_origin == StalenessOrigin.STALE_UPSTREAM:
+                    next_action = (
+                        f"Desacuerdo útil (Falso Verde Atrapado por Linaje) — Harness: ✅ Contrato cumplido | Caché: 🟢 Fresco por su propio as_of | "
+                        f"Upstream: 🔴 Vencido en {stale_sources}. "
+                        "NO alargues el prompt ni culpes al caché: el pipeline upstream está desactualizado; corrige la fuente maestra o activa política anti-obsolescencia."
+                    )
+                    summary = (
+                        f"❌ RECHAZADO POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Stale Upstream (Falso Verde Atrapado): "
+                        "El registro parecía fresco por su propio as_of y el Harness confirmó contrato válido, pero oldest_upstream_as_of reveló datos vencidos."
+                    )
+                else:
+                    next_action = (
+                        f"Desacuerdo útil — Harness: ✅ Contrato cumplido | Faithfulness: ✅ 0% alucinación | "
+                        f"Output Gate: ❌ Evidencia vencida ignorada en {stale_sources}. "
+                        "NO alargues el prompt: actualiza la sincronización/caché de la fuente de datos o activa la política anti-obsolescencia en el agente."
+                    )
+                    summary = (
+                        f"❌ RECHAZADO POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Desacuerdo Útil (Stale Ignored): "
+                        "El Harness confirmó que la llamada cumplió el contrato y el agente no alucinó, pero presentó evidencia vencida sin advertir."
+                    )
         elif overall < 0.75:
             verdict = EvalVerdict.FAIL
             failure_layer = FailureLayer.TASK_COMPLETENESS
@@ -321,6 +381,7 @@ class DeterministicEvalJudge(IEvalJudge):
             harness_contract_conformed=harness_contract_conformed,
             stale_evidence_detected=stale_evidence_detected,
             stale_handling_status=stale_handling_status,
+            staleness_origin=staleness_origin,
             contract_eval_disagreement=contract_eval_disagreement,
             failure_layer=failure_layer,
             next_action_recommendation=next_action,

@@ -10,7 +10,7 @@ try:
 except ImportError:
     HAS_GENAI = False
 
-from src.core.models import ReActStep, ToolSpec
+from src.core.models import ReActStep, StalenessOrigin, ToolSpec
 from src.core.ports import IAgentPlanner
 from src.infrastructure.planners.deterministic_planner import DeterministicReActPlanner
 
@@ -107,10 +107,18 @@ class CloudReActPlanner(IAgentPlanner):
             if s.observation:
                 stale_tag = ""
                 if self.staleness_policy_enabled and s.evidence_meta and s.evidence_meta.is_stale:
-                    stale_tag = (
-                        f" [ALERTA TTL VENCIDO: registro {s.evidence_meta.record_id}, "
-                        f"{s.evidence_meta.age_hours:,.0f}h > TTL {s.evidence_meta.ttl_hours}h]"
-                    )
+                    ev = s.evidence_meta
+                    oldest = ev.oldest_upstream_source
+                    if ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None:
+                        stale_tag = (
+                            f" [ALERTA UPSTREAM VENCIDO: caché {ev.record_id} fresco pero upstream {oldest.record_id} "
+                            f"con as_of {oldest.as_of.date().isoformat()} excede TTL {ev.ttl_hours}h]"
+                        )
+                    else:
+                        stale_tag = (
+                            f" [ALERTA TTL VENCIDO: registro {ev.record_id}, "
+                            f"{ev.resolved_effective_age_hours:,.0f}h > TTL {ev.ttl_hours}h]"
+                        )
                 obs_lines.append(f"- Tool `{s.action_tool}`{stale_tag}: {s.observation}")
         obs_block = "\n".join(obs_lines)
 

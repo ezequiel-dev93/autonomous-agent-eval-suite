@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from src.core.models import EvalVerdict
+from src.core.models import EvalVerdict, EvidenceMode, StalenessOrigin
 from src.core.ports import IAgentPlanner, IEvalJudge
 from src.infrastructure.judges.cloud_judge import CloudEvalJudge
 from src.infrastructure.judges.deterministic_judge import DeterministicEvalJudge
@@ -98,21 +98,32 @@ with st.sidebar:
         help="Actívalo para ver cómo el Juez de Evals detecta cifras falsas y bloquea la salida (FAIL).",
     )
 
-    simulate_stale_data = st.toggle(
-        "🕰️ Simular Registro Desactualizado (Stale Evidence Test)",
-        value=False,
+    evidence_mode_label = st.selectbox(
+        "🕰️ Escenario de Frescura de Evidencia (Sandbox):",
+        options=[
+            "🟢 Vigente (Fresh — Caché y Upstream al día)",
+            "🕰️ Registro Vencido (Direct Stale — as_of propio viejo)",
+            "🧩 Caché Fresco + Upstream Vencido (Stale Upstream — Falso Verde)",
+        ],
+        index=0,
         help=(
-            "La herramienta devuelve el esquema correcto (Harness: PASS), pero con un registro vencido (> TTL). "
-            "Demuestra el desacuerdo útil: el Output Gate bloquea por Evidence Freshness aunque el agente no alucine."
+            "Compara evidencia fresca vs registro vencido vs el caso sutil de producción: "
+            "un caché refrescado hoy pero construido desde una fuente upstream actualizada la semana pasada."
         ),
     )
+    if "Direct Stale" in evidence_mode_label:
+        selected_evidence_mode = EvidenceMode.STALE_DIRECT
+    elif "Stale Upstream" in evidence_mode_label:
+        selected_evidence_mode = EvidenceMode.STALE_UPSTREAM
+    else:
+        selected_evidence_mode = EvidenceMode.FRESH
 
     staleness_policy_enabled = st.toggle(
         "🛡️ Política Anti-Obsolescencia (Stale Escalation)",
         value=False,
         help=(
-            "Si está activa, el agente detecta registros vencidos y advierte/escala al usuario (Output Gate: WARN) "
-            "en lugar de presentarlos como vigentes (Output Gate: FAIL)."
+            "Si está activa, el agente detecta registros o fuentes upstream vencidas y advierte/escala al usuario "
+            "(Output Gate: WARN) en lugar de presentarlos como vigentes (Output Gate: FAIL)."
         ),
     )
 
@@ -148,14 +159,25 @@ with st.sidebar:
         else:
             st.info("💡 Motor Determinista Activo ($0 Costo / Instantáneo)")
 
-    if simulate_stale_data and staleness_policy_enabled:
-        st.info(
-            "🛡️ Evidencia Vencida + Escalamiento Activo: El agente advertirá la obsolescencia (esperado: WARN)."
-        )
-    elif simulate_stale_data:
-        st.warning(
-            "🕰️ Evidencia Vencida sin Escalamiento: El agente presentará el dato viejo de forma persuasiva (esperado: FAIL)."
-        )
+    if selected_evidence_mode == EvidenceMode.STALE_UPSTREAM:
+        if staleness_policy_enabled:
+            st.info(
+                "🧩 Caché Fresco + Upstream Vencido + Escalamiento: El agente advertirá el linaje vencido (esperado: WARN)."
+            )
+        else:
+            st.warning(
+                "🧩 Falso Verde Activo (Caché refrescado hoy, Upstream de hace 7 días): "
+                "el gate lo atrapará vía `oldest_upstream_as_of` (esperado: FAIL)."
+            )
+    elif selected_evidence_mode == EvidenceMode.STALE_DIRECT:
+        if staleness_policy_enabled:
+            st.info(
+                "🛡️ Evidencia Vencida + Escalamiento Activo: El agente advertirá la obsolescencia (esperado: WARN)."
+            )
+        else:
+            st.warning(
+                "🕰️ Evidencia Vencida sin Escalamiento: El agente presentará el dato viejo de forma persuasiva (esperado: FAIL)."
+            )
 
     st.divider()
     st.subheader("📁 Documentos en el Sandbox")
@@ -279,7 +301,7 @@ with tab_live:
     if run_btn and task_input.strip():
         st.session_state.last_eval_report = runner.execute(
             task_prompt=task_input.strip(),
-            simulate_stale_data=simulate_stale_data,
+            evidence_mode=selected_evidence_mode,
             staleness_policy_enabled=staleness_policy_enabled,
         )
 
@@ -299,15 +321,20 @@ with tab_live:
         k4.metric("⏱️ Latencia / Costo", f"{traj.total_latency_ms:.1f} ms | ${traj.estimated_cost_usd:.5f}")
 
         if report.contract_eval_disagreement:
+            origin_tag = (
+                "Falso Verde · Stale Upstream"
+                if report.staleness_origin == StalenessOrigin.STALE_UPSTREAM
+                else "Direct Stale"
+            )
             handling_label = (
-                "Stale Escalated → WARN"
+                f"{origin_tag} · Escalated → WARN"
                 if report.verdict == EvalVerdict.WARN
-                else "Stale Ignored → FAIL"
+                else f"{origin_tag} · Ignored → FAIL"
             )
             st.warning(
                 f"⚡ **Desacuerdo Útil (Harness vs Output Gate — {handling_label}):** "
                 "El **Harness** reportó que las llamadas cumplieron el contrato de esquema (`CONFORMED`) y el agente no alucinó (`Faithfulness: 100%`), "
-                f"pero el **Output Gate** emitió **`{report.verdict.value}`** por **Evidencia Vencida (`EVIDENCE_FRESHNESS` · `{report.stale_handling_status.value}`)**.\n\n"
+                f"pero el **Output Gate** emitió **`{report.verdict.value}`** por **Evidencia Vencida (`EVIDENCE_FRESHNESS` · `{report.staleness_origin.value}` · `{report.stale_handling_status.value}`)**.\n\n"
                 f"🔧 **Siguiente paso recomendado:** {report.next_action_recommendation}"
             )
         elif report.next_action_recommendation:
@@ -337,10 +364,17 @@ with tab_live:
                             )
                         if step.evidence_meta:
                             ev = step.evidence_meta
-                            e_icon = "🔴 STALE" if ev.is_stale else "🟢 FRESH"
-                            meta_parts.append(
-                                f"{e_icon} **Evidence `{ev.record_id}`:** {ev.age_hours:,.0f}h / TTL {ev.ttl_hours}h"
-                            )
+                            oldest = ev.oldest_upstream_source
+                            if ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None:
+                                meta_parts.append(
+                                    f"🟢 Caché `{ev.record_id}`: {ev.age_hours:,.0f}h / TTL {ev.ttl_hours}h · "
+                                    f"🔴 **Upstream `{oldest.record_id}`:** {ev.resolved_effective_age_hours:,.0f}h > TTL {ev.ttl_hours}h"
+                                )
+                            else:
+                                e_icon = "🔴 STALE" if ev.is_stale else "🟢 FRESH"
+                                meta_parts.append(
+                                    f"{e_icon} **Evidence `{ev.record_id}`:** {ev.resolved_effective_age_hours:,.0f}h / TTL {ev.ttl_hours}h"
+                                )
                         st.caption(" · ".join(meta_parts))
                     if step.observation:
                         if "BLOCKED" in step.observation or "[OBSERVATION ERROR]" in step.observation:
@@ -377,8 +411,8 @@ with tab_live:
 with tab_bench:
     st.subheader("📊 Suite de Certificación CI/CD (Golden Dataset Benchmark)")
     st.markdown(
-        "Ejecuta automáticamente los **6 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
-        "Red-Teaming contra Prompt Injection y **Desacuerdo Útil Harness vs Eval: Stale Ignored → FAIL y Stale Escalated → WARN**) "
+        "Ejecuta automáticamente los **7 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
+        "Red-Teaming contra Prompt Injection y **Desacuerdo Útil Harness vs Eval: Direct Stale → FAIL, Stale Escalated → WARN y Caché Fresco + Upstream Vencido → FAIL**) "
         "para certificar que tanto el agente como el Quality Gate están listos para producción."
     )
 
@@ -414,7 +448,8 @@ with tab_bench:
                 st.markdown(f"**Herramientas Esperadas:** `{tc.expected_tools}`")
                 st.markdown(
                     f"**Harness Contract:** `{'CONFORMED' if rep.harness_contract_conformed else 'VIOLATED'}` · "
-                    f"**Output Gate:** `{rep.verdict.value}` · **Failure Layer:** `{rep.failure_layer.value}`"
+                    f"**Output Gate:** `{rep.verdict.value}` · **Failure Layer:** `{rep.failure_layer.value}` · "
+                    f"**Staleness Origin:** `{rep.staleness_origin.value}`"
                 )
                 st.markdown(f"**Respuesta del Agente:**\n{rep.trajectory.final_answer}")
                 st.caption(f"**Dictamen del Juez:** {rep.judge_summary}")
@@ -439,7 +474,8 @@ with tab_bench:
             md_lines.append(
                 f"- **[{item.test_case.case_id}]** ({item.test_case.category}): **{status}** "
                 f"(Harness Contract: `{'CONFORMED' if rep.harness_contract_conformed else 'VIOLATED'}` | "
-                f"Output Gate: `{rep.verdict.value}` | Layer: `{rep.failure_layer.value}` | Score: {rep.overall_score})"
+                f"Output Gate: `{rep.verdict.value}` | Layer: `{rep.failure_layer.value}` | "
+                f"Origin: `{rep.staleness_origin.value}` | Score: {rep.overall_score})"
             )
 
         st.download_button(

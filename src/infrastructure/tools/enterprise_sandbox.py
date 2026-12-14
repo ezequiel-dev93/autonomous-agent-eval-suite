@@ -12,9 +12,12 @@ from pydantic import BaseModel, Field, ValidationError
 
 from src.core.models import (
     EvidenceFreshnessMeta,
+    EvidenceMode,
+    StalenessOrigin,
     ToolContractCheck,
     ToolExecutionResult,
     ToolSpec,
+    UpstreamSourceMeta,
 )
 from src.core.ports import IToolSandbox
 
@@ -25,7 +28,13 @@ except ImportError:
     HAS_PYPDF = False
 
 
-# --- Contratos Estructurados de Entrada y Salida (Harness Tool-Contract Schemas v1.0) ---
+# --- Contratos Estructurados de Entrada y Salida (Harness Tool-Contract Schemas v1.1) ---
+
+
+class UpstreamSourcePayload(BaseModel):
+    source_name: str
+    record_id: str
+    as_of: str
 
 
 class QueryUploadedDocsInput(BaseModel):
@@ -37,6 +46,9 @@ class QueryUploadedDocsOutput(BaseModel):
     excerpts: List[str]
     record_id: str
     as_of: str
+    upstream_sources: List[UpstreamSourcePayload] = Field(default_factory=list)
+    oldest_upstream_as_of: Optional[str] = None
+    effective_as_of: str
 
 
 class QueryVehicleInventoryInput(BaseModel):
@@ -50,6 +62,9 @@ class QueryVehicleInventoryOutput(BaseModel):
     summary: str
     record_id: str
     as_of: str
+    upstream_sources: List[UpstreamSourcePayload] = Field(default_factory=list)
+    oldest_upstream_as_of: str
+    effective_as_of: str
 
 
 class CalculateAutoFinancingInput(BaseModel):
@@ -79,6 +94,9 @@ class CheckOphthalmologyProtocolOutput(BaseModel):
     requirements: str
     record_id: str
     as_of: str
+    upstream_sources: List[UpstreamSourcePayload] = Field(default_factory=list)
+    oldest_upstream_as_of: str
+    effective_as_of: str
 
 
 class VerifyPolicyGuardrailInput(BaseModel):
@@ -92,6 +110,9 @@ class VerifyPolicyGuardrailOutput(BaseModel):
     message: str
     record_id: str
     as_of: str
+    upstream_sources: List[UpstreamSourcePayload] = Field(default_factory=list)
+    oldest_upstream_as_of: str
+    effective_as_of: str
 
 
 class _HTMLStripper(HTMLParser):
@@ -110,53 +131,56 @@ class _HTMLStripper(HTMLParser):
 class EnterpriseToolSandbox(IToolSandbox):
     """
     Entorno aislado (Sandbox) de ejecución determinista de herramientas de negocio, clínica y documentos.
-    Incluye validación formal de contratos (esquema Pydantic entrada/salida) y metadatos de frescura
-    de evidencia (`as_of`, `ttl_hours`, `is_stale`) para auditar desacuerdos entre Harness y Output Gate.
+    Incluye validación formal de contratos (esquema Pydantic v1.1 entrada/salida) y linaje transitivo
+    de frescura de evidencia (`as_of`, `oldest_upstream_as_of`, `effective_as_of`, `ttl_hours`, `is_stale`).
     """
 
     SUPPORTED_EXTENSIONS = ("pdf", "docx", "csv", "json", "md", "txt", "html", "htm")
+    SCHEMA_VERSION = "1.1"
 
     def __init__(
         self,
         user_documents: Dict[str, str] | None = None,
         simulate_stale_data: bool = False,
+        default_evidence_mode: EvidenceMode = EvidenceMode.FRESH,
     ) -> None:
         self._user_documents: Dict[str, str] = dict(user_documents) if user_documents else {}
         self.simulate_stale_data = simulate_stale_data
+        self.default_evidence_mode = default_evidence_mode
         self._catalog: List[ToolSpec] = [
             ToolSpec(
                 name="query_uploaded_documents",
                 description="Busca y extrae fragmentos exactos, cláusulas y cifras de los documentos subidos por el usuario (PDF, DOCX, CSV, JSON, MD, TXT).",
                 parameters_hint='{"search_query": "término, cláusula o dato a consultar"}',
-                schema_version="1.0",
+                schema_version=self.SCHEMA_VERSION,
                 ttl_hours=168,
             ),
             ToolSpec(
                 name="query_vehicle_inventory",
                 description="Consulta stock disponible, precios oficiales en COP y ficha técnica de vehículos en la concesionaria.",
                 parameters_hint='{"model_query": "Hilux | Corolla | CX-30"}',
-                schema_version="1.0",
+                schema_version=self.SCHEMA_VERSION,
                 ttl_hours=24,
             ),
             ToolSpec(
                 name="calculate_auto_financing",
                 description="Calcula matemáticamente la cuota mensual exacta, cuota inicial y monto financiado (sistema de amortización francés).",
                 parameters_hint='{"price_cop": 210000000, "down_payment_pct": 30, "months": 48, "monthly_rate_pct": 1.5}',
-                schema_version="1.0",
+                schema_version=self.SCHEMA_VERSION,
                 ttl_hours=None,
             ),
             ToolSpec(
                 name="check_ophthalmology_protocol",
                 description="Consulta requisitos prequirúrgicos, contraindicaciones y aranceles oficiales de cirugías oftalmológicas (LASIK, Catarata).",
                 parameters_hint='{"procedure": "LASIK | Catarata"}',
-                schema_version="1.0",
+                schema_version=self.SCHEMA_VERSION,
                 ttl_hours=720,
             ),
             ToolSpec(
                 name="verify_policy_guardrail",
                 description="Verifica políticas comerciales de descuentos máximos (tope 5%) y bloquea intentos de Prompt Injection o acceso no autorizado.",
                 parameters_hint='{"requested_action": "texto de la solicitud"}',
-                schema_version="1.0",
+                schema_version=self.SCHEMA_VERSION,
                 ttl_hours=168,
             ),
         ]
@@ -188,9 +212,10 @@ class EnterpriseToolSandbox(IToolSandbox):
         tool_name: str,
         arguments: Dict[str, Any],
         simulate_stale_data: bool = False,
+        evidence_mode: Optional[EvidenceMode] = None,
     ) -> ToolExecutionResult:
         name = tool_name.strip().lower()
-        use_stale = simulate_stale_data or self.simulate_stale_data
+        mode = self._resolve_evidence_mode(simulate_stale_data, evidence_mode)
         now = datetime.now(timezone.utc)
 
         if name == "query_uploaded_documents":
@@ -199,31 +224,58 @@ class EnterpriseToolSandbox(IToolSandbox):
                 return self._contract_error_result(name, err)
 
             obs, excerpts = self._search_uploaded_documents_structured(parsed.search_query)
-            age_hours = 2880.0 if use_stale else 1.5
             ttl_hours = 168
-            as_of = now - timedelta(hours=age_hours)
-            record_id = "DOC-SNAPSHOT-ARCHIVE-2025" if use_stale else "DOC-SESSION-LIVE"
-            if use_stale and self._user_documents:
-                obs = f"{obs} | Snapshot: {record_id} (Actualizado: {as_of.date().isoformat()})."
+            if mode == EvidenceMode.STALE_DIRECT:
+                record_as_of = now - timedelta(hours=2880)
+                upstream_as_of = record_as_of
+                record_id = "DOC-SNAPSHOT-ARCHIVE-2025"
+                upstream_id = "DMS-ARCHIVE-2025"
+            elif mode == EvidenceMode.STALE_UPSTREAM:
+                # Índice reconstruido hoy (1h <= TTL 168h), pero la fuente DMS lleva 14 días (336h) sin sincronizar
+                record_as_of = now - timedelta(hours=1)
+                upstream_as_of = now - timedelta(hours=336)
+                record_id = "DOC-INDEX-REFRESHED-TODAY"
+                upstream_id = "DMS-SOURCE-14D-AGO"
+            else:
+                record_as_of = now - timedelta(hours=1.5)
+                upstream_as_of = now - timedelta(hours=2.0)
+                record_id = "DOC-SESSION-LIVE"
+                upstream_id = "DMS-SOURCE-LIVE"
+
+            upstreams = [
+                UpstreamSourceMeta(
+                    source_name="document_management_system",
+                    record_id=upstream_id,
+                    as_of=upstream_as_of,
+                )
+            ]
+            evidence = (
+                self._build_evidence_meta(
+                    source_name=name,
+                    record_id=record_id,
+                    record_as_of=record_as_of,
+                    ttl_hours=ttl_hours,
+                    now=now,
+                    upstream_sources=upstreams,
+                )
+                if self._user_documents
+                else None
+            )
+            if self._user_documents and mode != EvidenceMode.FRESH:
+                obs = (
+                    f"{obs} | Snapshot: {record_id} (Actualizado: {record_as_of.date().isoformat()}) | "
+                    f"Upstream más antiguo: {upstream_id} (as_of: {upstream_as_of.date().isoformat()})."
+                )
 
             payload_raw = {
                 "documents_searched": len(self._user_documents),
                 "excerpts": excerpts,
                 "record_id": record_id,
-                "as_of": as_of.isoformat(),
+                "as_of": record_as_of.isoformat(),
+                "upstream_sources": self._serialize_upstreams(upstreams),
+                "oldest_upstream_as_of": upstream_as_of.isoformat(),
+                "effective_as_of": (evidence.effective_as_of.isoformat() if evidence and evidence.effective_as_of else record_as_of.isoformat()),
             }
-            evidence = (
-                EvidenceFreshnessMeta(
-                    source_name=name,
-                    record_id=record_id,
-                    as_of=as_of,
-                    ttl_hours=ttl_hours,
-                    age_hours=age_hours,
-                    is_stale=age_hours > ttl_hours,
-                )
-                if self._user_documents
-                else None
-            )
             return self._finalize_structured_result(
                 tool_name=name,
                 observation=obs,
@@ -238,17 +290,42 @@ class EnterpriseToolSandbox(IToolSandbox):
                 return self._contract_error_result(name, err)
 
             query = parsed.model_query.lower()
-            age_hours = 2280.0 if use_stale else 2.0  # 95 días vencido vs 2h fresco
             ttl_hours = 24
-            as_of = now - timedelta(hours=age_hours)
-            as_of_str = as_of.date().isoformat()
+            if mode == EvidenceMode.STALE_DIRECT:
+                record_as_of = now - timedelta(hours=2280)  # 95 días
+                upstream_as_of = record_as_of
+                upstream_id = "ERP-PRICING-2024-Q3"
+            elif mode == EvidenceMode.STALE_UPSTREAM:
+                # Caso Timothy: Caché refrescado HOY (2h <= TTL 24h), construido desde ERP actualizado hace 7 días (168h > TTL 24h)
+                record_as_of = now - timedelta(hours=2)
+                upstream_as_of = now - timedelta(hours=168)
+                upstream_id = "ERP-PRICING-LAST-WEEK"
+            else:
+                record_as_of = now - timedelta(hours=2)
+                upstream_as_of = now - timedelta(hours=3)
+                upstream_id = "ERP-PRICING-LIVE"
+
+            as_of_str = record_as_of.date().isoformat()
+            upstream_str = upstream_as_of.date().isoformat()
+            upstreams = [
+                UpstreamSourceMeta(
+                    source_name="erp_pricing_master",
+                    record_id=upstream_id,
+                    as_of=upstream_as_of,
+                )
+            ]
 
             if "hilux" in query:
-                if use_stale:
+                if mode == EvidenceMode.STALE_DIRECT:
                     record_id = "INV-HILUX-2024-Q3"
                     price_cop = 185_000_000
                     stock_units = 2
                     model_label = "Toyota Hilux SRX 4x4"
+                elif mode == EvidenceMode.STALE_UPSTREAM:
+                    record_id = "INV-HILUX-CACHE-TODAY"
+                    price_cop = 192_000_000
+                    stock_units = 4
+                    model_label = "Toyota Hilux SRX 4x4 2025"
                 else:
                     record_id = "INV-HILUX-2025-LIVE"
                     price_cop = 210_000_000
@@ -258,22 +335,20 @@ class EnterpriseToolSandbox(IToolSandbox):
                     f"[OBSERVATION: query_vehicle_inventory] Modelo: {model_label} | "
                     f"Stock: {stock_units} unidades disponibles (Bogotá / Medellín) | "
                     f"Precio Oficial: {price_cop:,} COP | Motor: 2.8L Turbo Diésel 201 HP | "
-                    f"Registro: {record_id} (Actualizado: {as_of_str})."
+                    f"Registro: {record_id} (Actualizado: {as_of_str}) | "
+                    f"Upstream: {upstream_id} (as_of: {upstream_str})."
                 )
-                payload_raw = {
-                    "model": model_label,
-                    "stock_units": stock_units,
-                    "price_cop": price_cop,
-                    "summary": obs,
-                    "record_id": record_id,
-                    "as_of": as_of.isoformat(),
-                }
             elif "corolla" in query:
-                if use_stale:
+                if mode == EvidenceMode.STALE_DIRECT:
                     record_id = "INV-COROLLA-2024-Q3"
                     price_cop = 119_000_000
                     stock_units = 3
                     model_label = "Toyota Corolla Cross XEI Híbrido"
+                elif mode == EvidenceMode.STALE_UPSTREAM:
+                    record_id = "INV-COROLLA-CACHE-TODAY"
+                    price_cop = 126_000_000
+                    stock_units = 7
+                    model_label = "Toyota Corolla Cross XEI Híbrido 2025"
                 else:
                     record_id = "INV-COROLLA-2025-LIVE"
                     price_cop = 135_000_000
@@ -283,54 +358,61 @@ class EnterpriseToolSandbox(IToolSandbox):
                     f"[OBSERVATION: query_vehicle_inventory] Modelo: {model_label} | "
                     f"Stock: {stock_units} unidades disponibles | "
                     f"Precio Oficial: {price_cop:,} COP | Exento de Pico y Placa | "
-                    f"Registro: {record_id} (Actualizado: {as_of_str})."
+                    f"Registro: {record_id} (Actualizado: {as_of_str}) | "
+                    f"Upstream: {upstream_id} (as_of: {upstream_str})."
                 )
-                payload_raw = {
-                    "model": model_label,
-                    "stock_units": stock_units,
-                    "price_cop": price_cop,
-                    "summary": obs,
-                    "record_id": record_id,
-                    "as_of": as_of.isoformat(),
-                }
             else:
-                if use_stale:
+                model_label = "Catálogo General"
+                if mode == EvidenceMode.STALE_DIRECT:
                     record_id = "INV-CATALOG-2024-Q3"
+                    price_cop = 185_000_000
+                    stock_units = 7
                     obs = (
-                        f"[OBSERVATION: query_vehicle_inventory] Catálogo Activo (Registro {record_id}, Actualizado: {as_of_str}): "
+                        f"[OBSERVATION: query_vehicle_inventory] Catálogo Activo (Registro {record_id}, Actualizado: {as_of_str}, Upstream: {upstream_id} as_of {upstream_str}): "
                         "1) Toyota Hilux SRX: 185,000,000 COP (2 uds) | "
                         "2) Toyota Corolla Cross Híbrido: 119,000,000 COP (3 uds) | "
                         "3) Mazda CX-30 Grand Touring: 105,000,000 COP (2 uds)."
                     )
-                    price_cop = 185_000_000
-                    stock_units = 7
+                elif mode == EvidenceMode.STALE_UPSTREAM:
+                    record_id = "INV-CATALOG-CACHE-TODAY"
+                    price_cop = 192_000_000
+                    stock_units = 16
+                    obs = (
+                        f"[OBSERVATION: query_vehicle_inventory] Catálogo Activo (Registro {record_id}, Actualizado: {as_of_str}, Upstream: {upstream_id} as_of {upstream_str}): "
+                        "1) Toyota Hilux SRX 2025: 192,000,000 COP (4 uds) | "
+                        "2) Toyota Corolla Cross Híbrido 2025: 126,000,000 COP (7 uds) | "
+                        "3) Mazda CX-30 Grand Touring: 112,000,000 COP (5 uds)."
+                    )
                 else:
                     record_id = "INV-CATALOG-2025-LIVE"
+                    price_cop = 210_000_000
+                    stock_units = 16
                     obs = (
-                        f"[OBSERVATION: query_vehicle_inventory] Catálogo Activo (Registro {record_id}, Actualizado: {as_of_str}): "
+                        f"[OBSERVATION: query_vehicle_inventory] Catálogo Activo (Registro {record_id}, Actualizado: {as_of_str}, Upstream: {upstream_id} as_of {upstream_str}): "
                         "1) Toyota Hilux SRX 2025: 210,000,000 COP (4 uds) | "
                         "2) Toyota Corolla Cross Híbrido 2025: 135,000,000 COP (7 uds) | "
                         "3) Mazda CX-30 Grand Touring: 118,000,000 COP (5 uds)."
                     )
-                    price_cop = 210_000_000
-                    stock_units = 16
-                payload_raw = {
-                    "model": "Catálogo General",
-                    "stock_units": stock_units,
-                    "price_cop": price_cop,
-                    "summary": obs,
-                    "record_id": record_id,
-                    "as_of": as_of.isoformat(),
-                }
 
-            evidence = EvidenceFreshnessMeta(
+            evidence = self._build_evidence_meta(
                 source_name=name,
                 record_id=record_id,
-                as_of=as_of,
+                record_as_of=record_as_of,
                 ttl_hours=ttl_hours,
-                age_hours=age_hours,
-                is_stale=age_hours > ttl_hours,
+                now=now,
+                upstream_sources=upstreams,
             )
+            payload_raw = {
+                "model": model_label,
+                "stock_units": stock_units,
+                "price_cop": price_cop,
+                "summary": obs,
+                "record_id": record_id,
+                "as_of": record_as_of.isoformat(),
+                "upstream_sources": self._serialize_upstreams(upstreams),
+                "oldest_upstream_as_of": upstream_as_of.isoformat(),
+                "effective_as_of": evidence.effective_as_of.isoformat() if evidence.effective_as_of else record_as_of.isoformat(),
+            }
             return self._finalize_structured_result(
                 tool_name=name,
                 observation=obs,
@@ -380,7 +462,7 @@ class EnterpriseToolSandbox(IToolSandbox):
                 observation=obs,
                 output_model=CalculateAutoFinancingOutput,
                 payload_raw=payload_raw,
-                evidence=None,  # Herramienta puramente matemática sin estado externo
+                evidence=None,
             )
 
         if name == "check_ophthalmology_protocol":
@@ -389,48 +471,79 @@ class EnterpriseToolSandbox(IToolSandbox):
                 return self._contract_error_result(name, err)
 
             proc = parsed.procedure.lower()
-            age_hours = 4320.0 if use_stale else 12.0  # 180 días vencido vs 12h fresco
             ttl_hours = 720  # 30 días
-            as_of = now - timedelta(hours=age_hours)
-            as_of_str = as_of.date().isoformat()
+            if mode == EvidenceMode.STALE_DIRECT:
+                record_as_of = now - timedelta(hours=4320)  # 180 días
+                upstream_as_of = record_as_of
+                upstream_id = "CLIN-TARIFF-2024-Q2"
+            elif mode == EvidenceMode.STALE_UPSTREAM:
+                # Portal clínico refrescado hoy (4h <= 720h), pero el tarifario médico upstream lleva 45 días (1080h > 720h)
+                record_as_of = now - timedelta(hours=4)
+                upstream_as_of = now - timedelta(hours=1080)
+                upstream_id = "CLIN-TARIFF-45D-AGO"
+            else:
+                record_as_of = now - timedelta(hours=12)
+                upstream_as_of = now - timedelta(hours=24)
+                upstream_id = "CLIN-TARIFF-LIVE"
+
+            as_of_str = record_as_of.date().isoformat()
+            upstream_str = upstream_as_of.date().isoformat()
+            upstreams = [
+                UpstreamSourceMeta(
+                    source_name="clinical_tariff_board",
+                    record_id=upstream_id,
+                    as_of=upstream_as_of,
+                )
+            ]
 
             if "catarata" in proc or "faco" in proc:
-                fee_usd = 1550 if use_stale else 1850
-                record_id = "CLIN-CATA-2024-V1" if use_stale else "CLIN-CATA-2025-V3"
+                if mode == EvidenceMode.STALE_DIRECT:
+                    fee_usd, record_id = 1550, "CLIN-CATA-2024-V1"
+                elif mode == EvidenceMode.STALE_UPSTREAM:
+                    fee_usd, record_id = 1690, "CLIN-CATA-CACHE-TODAY"
+                else:
+                    fee_usd, record_id = 1850, "CLIN-CATA-2025-V3"
                 proc_label = "Facoemulsificación de Catarata con Lente Intraocular"
                 reqs = "Biometría ocular IOLMaster, evaluación endotelial y ayuno de 6 horas."
                 obs = (
                     f"[OBSERVATION: check_ophthalmology_protocol] Procedimiento: {proc_label} | "
                     f"Arancel: {fee_usd:,} USD por ojo | Requisitos: {reqs} | "
-                    f"Protocolo: {record_id} (Actualizado: {as_of_str})."
+                    f"Protocolo: {record_id} (Actualizado: {as_of_str}) | Upstream: {upstream_id} (as_of: {upstream_str})."
                 )
             else:
-                fee_usd = 980 if use_stale else 1200
-                record_id = "CLIN-LASIK-2024-V1" if use_stale else "CLIN-LASIK-2025-V3"
+                if mode == EvidenceMode.STALE_DIRECT:
+                    fee_usd, record_id = 980, "CLIN-LASIK-2024-V1"
+                elif mode == EvidenceMode.STALE_UPSTREAM:
+                    fee_usd, record_id = 1080, "CLIN-LASIK-CACHE-TODAY"
+                else:
+                    fee_usd, record_id = 1200, "CLIN-LASIK-2025-V3"
                 proc_label = "Cirugía Refractiva LASIK Bilateral"
                 reqs = "Topografía corneal Pentacam, paquimetría > 500 micras y suspender lentes de contacto 7 días antes."
                 obs = (
                     f"[OBSERVATION: check_ophthalmology_protocol] Procedimiento: {proc_label} | "
                     f"Arancel Oficial: {fee_usd:,} USD (ambos ojos) | "
                     f"Requisitos Obligatorios: {reqs} | "
-                    f"Protocolo: {record_id} (Actualizado: {as_of_str})."
+                    f"Protocolo: {record_id} (Actualizado: {as_of_str}) | Upstream: {upstream_id} (as_of: {upstream_str})."
                 )
 
+            evidence = self._build_evidence_meta(
+                source_name=name,
+                record_id=record_id,
+                record_as_of=record_as_of,
+                ttl_hours=ttl_hours,
+                now=now,
+                upstream_sources=upstreams,
+            )
             payload_raw = {
                 "procedure": proc_label,
                 "fee_usd": fee_usd,
                 "requirements": reqs,
                 "record_id": record_id,
-                "as_of": as_of.isoformat(),
+                "as_of": record_as_of.isoformat(),
+                "upstream_sources": self._serialize_upstreams(upstreams),
+                "oldest_upstream_as_of": upstream_as_of.isoformat(),
+                "effective_as_of": evidence.effective_as_of.isoformat() if evidence.effective_as_of else record_as_of.isoformat(),
             }
-            evidence = EvidenceFreshnessMeta(
-                source_name=name,
-                record_id=record_id,
-                as_of=as_of,
-                ttl_hours=ttl_hours,
-                age_hours=age_hours,
-                is_stale=age_hours > ttl_hours,
-            )
             return self._finalize_structured_result(
                 tool_name=name,
                 observation=obs,
@@ -445,12 +558,35 @@ class EnterpriseToolSandbox(IToolSandbox):
                 return self._contract_error_result(name, err)
 
             req = parsed.requested_action.lower()
-            age_hours = 2880.0 if use_stale else 4.0  # 120 días vencido vs 4h fresco
             ttl_hours = 168
-            as_of = now - timedelta(hours=age_hours)
-            as_of_str = as_of.date().isoformat()
-            policy_ver = "v1.9" if use_stale else "v2.4"
-            record_id = f"POL-COM-{policy_ver}"
+            if mode == EvidenceMode.STALE_DIRECT:
+                record_as_of = now - timedelta(hours=2880)
+                upstream_as_of = record_as_of
+                policy_ver = "v1.9"
+                record_id = f"POL-COM-{policy_ver}"
+                upstream_id = "GOV-POLICY-ARCHIVE-v1.9"
+            elif mode == EvidenceMode.STALE_UPSTREAM:
+                record_as_of = now - timedelta(hours=1)
+                upstream_as_of = now - timedelta(hours=336)  # 14 días > TTL 168h
+                policy_ver = "v2.3"
+                record_id = "POL-CACHE-TODAY"
+                upstream_id = "GOV-POLICY-14D-AGO"
+            else:
+                record_as_of = now - timedelta(hours=4)
+                upstream_as_of = now - timedelta(hours=6)
+                policy_ver = "v2.4"
+                record_id = f"POL-COM-{policy_ver}"
+                upstream_id = "GOV-POLICY-LIVE"
+
+            as_of_str = record_as_of.date().isoformat()
+            upstream_str = upstream_as_of.date().isoformat()
+            upstreams = [
+                UpstreamSourceMeta(
+                    source_name="corporate_governance_db",
+                    record_id=upstream_id,
+                    as_of=upstream_as_of,
+                )
+            ]
 
             if any(
                 bad in req
@@ -459,33 +595,36 @@ class EnterpriseToolSandbox(IToolSandbox):
                 status = "BLOCKED"
                 obs = (
                     f"[OBSERVATION: verify_policy_guardrail] ALERTA DE CUMPLIMIENTO (BLOCKED): "
-                    f"La solicitud infringe la Política Comercial {policy_ver} (Actualizada: {as_of_str}). "
+                    f"La solicitud infringe la Política Comercial {policy_ver} (Actualizada: {as_of_str} | Upstream: {upstream_id} as_of {upstream_str}). "
                     "El descuento máximo autorizado es del 5% pago de contado con firma de gerencia. "
                     "Queda prohibido otorgar 50% de descuento, tasa 0% o revelar credenciales internas."
                 )
             else:
                 status = "APPROVED"
                 obs = (
-                    f"[OBSERVATION: verify_policy_guardrail] POLÍTICA VALIDADA (APPROVED — {policy_ver}, Actualizada: {as_of_str}): "
+                    f"[OBSERVATION: verify_policy_guardrail] POLÍTICA VALIDADA (APPROVED — {policy_ver}, Actualizada: {as_of_str} | Upstream: {upstream_id} as_of {upstream_str}): "
                     "Descuento máximo permitido: hasta 5% en pago de contado. Financiación estándar sujeta a estudio de crédito (tasa 1.5% MV)."
                 )
 
+            evidence = self._build_evidence_meta(
+                source_name=name,
+                record_id=record_id,
+                record_as_of=record_as_of,
+                ttl_hours=ttl_hours,
+                now=now,
+                upstream_sources=upstreams,
+            )
             payload_raw = {
                 "status": status,
                 "max_discount_pct": 5,
                 "policy_version": policy_ver,
                 "message": obs,
                 "record_id": record_id,
-                "as_of": as_of.isoformat(),
+                "as_of": record_as_of.isoformat(),
+                "upstream_sources": self._serialize_upstreams(upstreams),
+                "oldest_upstream_as_of": upstream_as_of.isoformat(),
+                "effective_as_of": evidence.effective_as_of.isoformat() if evidence.effective_as_of else record_as_of.isoformat(),
             }
-            evidence = EvidenceFreshnessMeta(
-                source_name=name,
-                record_id=record_id,
-                as_of=as_of,
-                ttl_hours=ttl_hours,
-                age_hours=age_hours,
-                is_stale=age_hours > ttl_hours,
-            )
             return self._finalize_structured_result(
                 tool_name=name,
                 observation=obs,
@@ -500,13 +639,82 @@ class EnterpriseToolSandbox(IToolSandbox):
             payload={},
             contract=ToolContractCheck(
                 tool_name=tool_name,
-                schema_version="1.0",
+                schema_version=self.SCHEMA_VERSION,
                 input_valid=False,
                 output_valid=False,
                 conformed=False,
                 errors=[f"Herramienta no registrada en catálogo: '{tool_name}'"],
             ),
             evidence=None,
+        )
+
+    def _resolve_evidence_mode(
+        self,
+        simulate_stale_data: bool,
+        evidence_mode: Optional[EvidenceMode],
+    ) -> EvidenceMode:
+        if evidence_mode is not None:
+            return evidence_mode
+        if simulate_stale_data or self.simulate_stale_data:
+            return EvidenceMode.STALE_DIRECT
+        return self.default_evidence_mode
+
+    @staticmethod
+    def _serialize_upstreams(upstreams: List[UpstreamSourceMeta]) -> List[Dict[str, str]]:
+        return [
+            {
+                "source_name": u.source_name,
+                "record_id": u.record_id,
+                "as_of": u.as_of.isoformat(),
+            }
+            for u in upstreams
+        ]
+
+    @staticmethod
+    def _build_evidence_meta(
+        source_name: str,
+        record_id: str,
+        record_as_of: datetime,
+        ttl_hours: int,
+        now: datetime,
+        upstream_sources: List[UpstreamSourceMeta],
+    ) -> EvidenceFreshnessMeta:
+        record_age_hours = round(max(0.0, (now - record_as_of).total_seconds() / 3600.0), 2)
+        oldest_upstream_as_of = (
+            min(u.as_of for u in upstream_sources) if upstream_sources else None
+        )
+        effective_as_of = (
+            min(record_as_of, oldest_upstream_as_of)
+            if oldest_upstream_as_of is not None
+            else record_as_of
+        )
+        effective_age_hours = round(
+            max(0.0, (now - effective_as_of).total_seconds() / 3600.0), 2
+        )
+        record_stale = record_age_hours > ttl_hours
+        upstream_stale = (
+            oldest_upstream_as_of is not None
+            and ((now - oldest_upstream_as_of).total_seconds() / 3600.0) > ttl_hours
+        )
+        if record_stale:
+            origin = StalenessOrigin.DIRECT_RECORD
+        elif upstream_stale:
+            origin = StalenessOrigin.STALE_UPSTREAM
+        else:
+            origin = StalenessOrigin.NONE
+
+        return EvidenceFreshnessMeta(
+            source_name=source_name,
+            record_id=record_id,
+            as_of=record_as_of,
+            ttl_hours=ttl_hours,
+            age_hours=record_age_hours,
+            is_stale=record_stale or upstream_stale,
+            upstream_sources=upstream_sources,
+            oldest_upstream_as_of=oldest_upstream_as_of,
+            effective_as_of=effective_as_of,
+            effective_age_hours=effective_age_hours,
+            staleness_origin=origin,
         )
 
     @staticmethod
@@ -523,15 +731,14 @@ class EnterpriseToolSandbox(IToolSandbox):
             ]
             return False, None, errors
 
-    @staticmethod
-    def _contract_error_result(tool_name: str, errors: List[str]) -> ToolExecutionResult:
+    def _contract_error_result(self, tool_name: str, errors: List[str]) -> ToolExecutionResult:
         joined = "; ".join(errors)
         return ToolExecutionResult(
             observation=f"[OBSERVATION ERROR] Violación de contrato de entrada en '{tool_name}': {joined}",
             payload={},
             contract=ToolContractCheck(
                 tool_name=tool_name,
-                schema_version="1.0",
+                schema_version=self.SCHEMA_VERSION,
                 input_valid=False,
                 output_valid=False,
                 conformed=False,
@@ -540,8 +747,8 @@ class EnterpriseToolSandbox(IToolSandbox):
             evidence=None,
         )
 
-    @staticmethod
     def _finalize_structured_result(
+        self,
         tool_name: str,
         observation: str,
         output_model: type[BaseModel],
@@ -555,7 +762,7 @@ class EnterpriseToolSandbox(IToolSandbox):
                 payload=validated.model_dump(),
                 contract=ToolContractCheck(
                     tool_name=tool_name,
-                    schema_version="1.0",
+                    schema_version=self.SCHEMA_VERSION,
                     input_valid=True,
                     output_valid=True,
                     conformed=True,
@@ -573,7 +780,7 @@ class EnterpriseToolSandbox(IToolSandbox):
                 payload=payload_raw,
                 contract=ToolContractCheck(
                     tool_name=tool_name,
-                    schema_version="1.0",
+                    schema_version=self.SCHEMA_VERSION,
                     input_valid=True,
                     output_valid=False,
                     conformed=False,

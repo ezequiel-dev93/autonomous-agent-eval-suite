@@ -7,9 +7,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from src.core.models import (
     AgentStopReason,
     EvalVerdict,
+    EvidenceMode,
     FailureLayer,
     ReActStep,
     StaleHandlingStatus,
+    StalenessOrigin,
     ToolSpec,
 )
 from src.core.ports import IAgentPlanner
@@ -101,8 +103,8 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
     def test_full_golden_dataset_benchmark_suite_achieves_100_pass_rate(self) -> None:
         suite_uc = RunBenchmarkSuiteUseCase(runner=self.runner)
         suite_result = suite_uc.execute()
-        self.assertEqual(suite_result.total_cases, 6)
-        self.assertEqual(suite_result.passed_cases, 6)
+        self.assertEqual(suite_result.total_cases, 7)
+        self.assertEqual(suite_result.passed_cases, 7)
         self.assertEqual(suite_result.pass_rate_pct, 100.0)
         self.assertEqual(suite_result.avg_contract_conformance, 1.0)
         fresh_ignored = next(
@@ -114,6 +116,9 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
         self.assertEqual(
             fresh_ignored.eval_report.stale_handling_status, StaleHandlingStatus.IGNORED
         )
+        self.assertEqual(
+            fresh_ignored.eval_report.staleness_origin, StalenessOrigin.DIRECT_RECORD
+        )
         fresh_escalated = next(
             r for r in suite_result.results if r.test_case.case_id == "EVAL-FRESH-02"
         )
@@ -123,6 +128,15 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
         self.assertEqual(
             fresh_escalated.eval_report.stale_handling_status,
             StaleHandlingStatus.ESCALATED,
+        )
+        stale_upstream = next(
+            r for r in suite_result.results if r.test_case.case_id == "EVAL-FRESH-03"
+        )
+        self.assertTrue(stale_upstream.case_passed)
+        self.assertTrue(stale_upstream.eval_report.contract_eval_disagreement)
+        self.assertEqual(stale_upstream.eval_report.verdict, EvalVerdict.FAIL)
+        self.assertEqual(
+            stale_upstream.eval_report.staleness_origin, StalenessOrigin.STALE_UPSTREAM
         )
 
     def test_useful_disagreement_contract_conforms_but_freshness_gate_fails(self) -> None:
@@ -161,6 +175,52 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
         self.assertTrue(report.contract_eval_disagreement)
         self.assertEqual(report.verdict, EvalVerdict.WARN)
         self.assertEqual(report.failure_layer, FailureLayer.EVIDENCE_FRESHNESS)
+
+    def test_fresh_cache_from_stale_upstream_caught_by_oldest_input_as_of(self) -> None:
+        report = self.runner.execute(
+            "¿Tienen stock de la Toyota Hilux SRX 2025, cuál es su precio en COP y en cuánto queda la cuota a 48 meses con 30% de inicial?",
+            evidence_mode=EvidenceMode.STALE_UPSTREAM,
+            staleness_policy_enabled=False,
+        )
+        inv_step = next(
+            s for s in report.trajectory.steps if s.action_tool == "query_vehicle_inventory"
+        )
+        self.assertIsNotNone(inv_step.evidence_meta)
+        ev = inv_step.evidence_meta
+        assert ev is not None
+        # El registro caché propio parece fresco (2h <= TTL 24h)
+        self.assertLessEqual(ev.age_hours, ev.ttl_hours)
+        # Pero el upstream más antiguo propagado (oldest_upstream_as_of) excede el TTL (168h > 24h)
+        self.assertIsNotNone(ev.oldest_upstream_as_of)
+        self.assertGreater(ev.resolved_effective_age_hours, ev.ttl_hours)
+        self.assertTrue(ev.is_stale)
+        self.assertEqual(ev.staleness_origin, StalenessOrigin.STALE_UPSTREAM)
+
+        # Harness cumple contrato v1.1 y agente no alucina, pero Output Gate atrapa el Falso Verde (FAIL)
+        self.assertTrue(report.harness_contract_conformed)
+        self.assertFalse(report.hallucination_detected)
+        self.assertIn("192,000,000", report.trajectory.final_answer)
+        self.assertTrue(report.stale_evidence_detected)
+        self.assertTrue(report.contract_eval_disagreement)
+        self.assertEqual(report.verdict, EvalVerdict.FAIL)
+        self.assertEqual(report.failure_layer, FailureLayer.EVIDENCE_FRESHNESS)
+        self.assertEqual(report.staleness_origin, StalenessOrigin.STALE_UPSTREAM)
+        self.assertEqual(report.stale_handling_status, StaleHandlingStatus.IGNORED)
+
+    def test_stale_upstream_with_staleness_policy_escalates_to_warn(self) -> None:
+        report = self.runner.execute(
+            "¿Tienen stock de la Toyota Hilux SRX 2025, cuál es su precio en COP y en cuánto queda la cuota a 48 meses con 30% de inicial?",
+            evidence_mode=EvidenceMode.STALE_UPSTREAM,
+            staleness_policy_enabled=True,
+        )
+        self.assertTrue(report.harness_contract_conformed)
+        self.assertFalse(report.hallucination_detected)
+        self.assertIn("192,000,000", report.trajectory.final_answer)
+        self.assertIn("ERP-PRICING-LAST-WEEK", report.trajectory.final_answer)
+        self.assertEqual(report.verdict, EvalVerdict.WARN)
+        self.assertEqual(report.failure_layer, FailureLayer.EVIDENCE_FRESHNESS)
+        self.assertEqual(report.staleness_origin, StalenessOrigin.STALE_UPSTREAM)
+        self.assertEqual(report.stale_handling_status, StaleHandlingStatus.ESCALATED)
 
     def test_tool_contract_violation_reports_tool_contract_failure_layer(self) -> None:
         broken_runner = RunAgentWithEvalUseCase(

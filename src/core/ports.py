@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Optional
 from src.core.models import (
     AgentTrajectory,
     EvalReport,
+    EvidenceMode,
     GoldenTestCase,
     ReActStep,
     ToolContractCheck,
@@ -29,6 +30,7 @@ class IToolSandbox(ABC):
         tool_name: str,
         arguments: Dict[str, Any],
         simulate_stale_data: bool = False,
+        evidence_mode: Optional[EvidenceMode] = None,
     ) -> ToolExecutionResult:
         """
         Ejecuta una herramienta devolviendo observación, validación de contrato (Harness)

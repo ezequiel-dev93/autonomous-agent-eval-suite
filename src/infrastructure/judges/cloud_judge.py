@@ -57,6 +57,7 @@ class CloudEvalJudge(IEvalJudge):
             f"RESPUESTA DEL AGENTE: {trajectory.final_answer}\n"
             f"HARNESS CONTRACT CONFORMED: {base_report.harness_contract_conformed}\n"
             f"STALE EVIDENCE DETECTED: {base_report.stale_evidence_detected}\n"
+            f"STALENESS ORIGIN: {base_report.staleness_origin.value}\n"
             f"FAILURE LAYER: {base_report.failure_layer.value}\n"
             f"VEREDICTO MATEMÁTICO: {base_report.verdict.value} (Score: {base_report.overall_score})\n\n"
             "DICTAMEN EJECUTIVO:"

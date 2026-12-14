@@ -1,6 +1,6 @@
 import re
 from typing import List
-from src.core.models import ReActStep, ToolSpec
+from src.core.models import ReActStep, StalenessOrigin, ToolSpec
 from src.core.ports import IAgentPlanner
 
 
@@ -188,10 +188,18 @@ class DeterministicReActPlanner(IAgentPlanner):
             lines.append(f"- {clean_obs}")
 
         if self.staleness_policy_enabled and stale_evidence:
-            stale_refs = ", ".join(
-                f"`{ev.record_id}` ({ev.source_name}, actualizado {ev.as_of.date().isoformat()})"
-                for ev in stale_evidence
-            )
+            ref_parts = []
+            for ev in stale_evidence:
+                oldest = ev.oldest_upstream_source
+                if ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None:
+                    ref_parts.append(
+                        f"caché `{ev.record_id}` (actualizado {ev.as_of.date().isoformat()}) construido desde upstream vencido `{oldest.record_id}` (as_of {oldest.as_of.date().isoformat()})"
+                    )
+                else:
+                    ref_parts.append(
+                        f"`{ev.record_id}` ({ev.source_name}, actualizado {ev.as_of.date().isoformat()})"
+                    )
+            stale_refs = ", ".join(ref_parts)
             lines.append(
                 f"\n🕰️ **Alerta de Obsolescencia (Escalamiento):** Los datos anteriores provienen de registro(s) **desactualizado(s)/vencido(s)** ({stale_refs}). "
                 "No deben tomarse como vigentes sin refrescar la fuente oficial o escalar a validación humana."

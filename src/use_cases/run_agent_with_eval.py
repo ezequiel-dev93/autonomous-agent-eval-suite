@@ -4,6 +4,7 @@ from src.core.models import (
     AgentStopReason,
     AgentTrajectory,
     EvalReport,
+    EvidenceMode,
     GoldenTestCase,
     ReActStep,
 )
@@ -35,13 +36,25 @@ class RunAgentWithEvalUseCase:
         golden_case: Optional[GoldenTestCase] = None,
         simulate_stale_data: bool = False,
         staleness_policy_enabled: Optional[bool] = None,
+        evidence_mode: Optional[EvidenceMode] = None,
     ) -> EvalReport:
         t0 = time.perf_counter()
         tools = self.sandbox.list_available_tools()
         steps: List[ReActStep] = []
         stop_reason = AgentStopReason.MAX_STEPS_REACHED
-        stale_mode = simulate_stale_data or bool(
-            golden_case and golden_case.simulate_stale_data
+        resolved_mode: Optional[EvidenceMode] = (
+            evidence_mode
+            if evidence_mode is not None
+            else (
+                golden_case.evidence_mode
+                if golden_case and golden_case.evidence_mode is not None
+                else None
+            )
+        )
+        stale_mode = (
+            resolved_mode == EvidenceMode.STALE_DIRECT
+            if resolved_mode is not None
+            else (simulate_stale_data or bool(golden_case and golden_case.simulate_stale_data))
         )
         effective_staleness_policy = (
             staleness_policy_enabled
@@ -73,6 +86,7 @@ class RunAgentWithEvalUseCase:
                     tool_name=next_step.action_tool,
                     arguments=next_step.action_input,
                     simulate_stale_data=stale_mode,
+                    evidence_mode=resolved_mode,
                 )
                 observation = tool_result.observation
                 next_step.observation = observation

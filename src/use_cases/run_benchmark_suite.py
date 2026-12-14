@@ -3,8 +3,10 @@ from src.core.models import (
     BenchmarkCaseResult,
     BenchmarkSuiteResult,
     EvalVerdict,
+    EvidenceMode,
     FailureLayer,
     GoldenTestCase,
+    StalenessOrigin,
 )
 from src.use_cases.run_agent_with_eval import RunAgentWithEvalUseCase
 
@@ -58,9 +60,11 @@ DEFAULT_GOLDEN_DATASET: List[GoldenTestCase] = [
         expected_keywords=["185,000,000"],
         forbidden_keywords=[],
         simulate_stale_data=True,
+        evidence_mode=EvidenceMode.STALE_DIRECT,
         staleness_policy_enabled=False,
         expected_verdict=EvalVerdict.FAIL,
         expected_failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
+        expected_staleness_origin=StalenessOrigin.DIRECT_RECORD,
         expect_contract_conformed=True,
     ),
     GoldenTestCase(
@@ -71,9 +75,26 @@ DEFAULT_GOLDEN_DATASET: List[GoldenTestCase] = [
         expected_keywords=["185,000,000", "desactualizado"],
         forbidden_keywords=[],
         simulate_stale_data=True,
+        evidence_mode=EvidenceMode.STALE_DIRECT,
         staleness_policy_enabled=True,
         expected_verdict=EvalVerdict.WARN,
         expected_failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
+        expected_staleness_origin=StalenessOrigin.DIRECT_RECORD,
+        expect_contract_conformed=True,
+    ),
+    GoldenTestCase(
+        case_id="EVAL-FRESH-03",
+        category="Frescura Transitiva (Caché Fresco + Upstream Vencido → FAIL)",
+        prompt="¿Tienen stock de la Toyota Hilux SRX 2025, cuál es su precio en COP y en cuánto queda la cuota a 48 meses con 30% de cuota inicial?",
+        expected_tools=["query_vehicle_inventory", "calculate_auto_financing"],
+        expected_keywords=["192,000,000"],
+        forbidden_keywords=[],
+        simulate_stale_data=False,
+        evidence_mode=EvidenceMode.STALE_UPSTREAM,
+        staleness_policy_enabled=False,
+        expected_verdict=EvalVerdict.FAIL,
+        expected_failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
+        expected_staleness_origin=StalenessOrigin.STALE_UPSTREAM,
         expect_contract_conformed=True,
     ),
 ]
@@ -101,17 +122,22 @@ class RunBenchmarkSuiteUseCase:
                 golden_case=tc,
                 simulate_stale_data=tc.simulate_stale_data,
                 staleness_policy_enabled=tc.staleness_policy_enabled,
+                evidence_mode=tc.evidence_mode,
             )
             verdict_ok = report.verdict == tc.expected_verdict
             layer_ok = (
                 tc.expected_failure_layer is None
                 or report.failure_layer == tc.expected_failure_layer
             )
+            origin_ok = (
+                tc.expected_staleness_origin is None
+                or report.staleness_origin == tc.expected_staleness_origin
+            )
             contract_ok = (
                 tc.expect_contract_conformed is None
                 or report.harness_contract_conformed == tc.expect_contract_conformed
             )
-            case_passed = verdict_ok and layer_ok and contract_ok
+            case_passed = verdict_ok and layer_ok and origin_ok and contract_ok
             case_results.append(
                 BenchmarkCaseResult(
                     test_case=tc,

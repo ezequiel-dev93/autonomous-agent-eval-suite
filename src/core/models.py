@@ -32,11 +32,23 @@ class StaleHandlingStatus(str, Enum):
     ESCALATED = "ESCALATED"            # El agente detectó la obsolescencia y advirtió/escaló al usuario (WARN)
 
 
+class EvidenceMode(str, Enum):
+    FRESH = "FRESH"                    # Caché/registro y fuentes upstream vigentes dentro del TTL
+    STALE_DIRECT = "STALE_DIRECT"      # El propio registro de la herramienta excede su TTL
+    STALE_UPSTREAM = "STALE_UPSTREAM"  # Caché refrescado hoy (as_of propio fresco) pero construido desde un upstream vencido
+
+
+class StalenessOrigin(str, Enum):
+    NONE = "NONE"                      # Evidencia vigente en registro y en toda su cadena upstream
+    DIRECT_RECORD = "DIRECT_RECORD"    # El propio registro excede su TTL
+    STALE_UPSTREAM = "STALE_UPSTREAM"  # Falso verde: registro fresco por su propio as_of, pero oldest_upstream_as_of excede TTL
+
+
 class ToolSpec(BaseModel):
     name: str = Field(description="Nombre único de la herramienta en snake_case")
     description: str = Field(description="Descripción clara de qué hace y cuándo usarla")
     parameters_hint: str = Field(description="Ejemplo o esquema de argumentos esperados")
-    schema_version: str = Field(default="1.0", description="Versión del contrato estructurado de la herramienta")
+    schema_version: str = Field(default="1.1", description="Versión del contrato estructurado de la herramienta")
     ttl_hours: Optional[int] = Field(
         default=None,
         description="Vigencia máxima permitida (SLA en horas) para la evidencia devuelta por esta herramienta",
@@ -45,20 +57,57 @@ class ToolSpec(BaseModel):
 
 class ToolContractCheck(BaseModel):
     tool_name: str = Field(description="Herramienta auditada por el contrato del Harness")
-    schema_version: str = Field(default="1.0", description="Versión del esquema validado")
+    schema_version: str = Field(default="1.1", description="Versión del esquema validado")
     input_valid: bool = Field(default=True, description="True si los argumentos de entrada cumplieron el esquema")
     output_valid: bool = Field(default=True, description="True si el payload de salida cumplió el esquema")
     conformed: bool = Field(default=True, description="True si tanto entrada como salida cumplieron el contrato")
     errors: List[str] = Field(default_factory=list, description="Errores de validación de esquema detectados")
 
 
+class UpstreamSourceMeta(BaseModel):
+    source_name: str = Field(description="Nombre del sistema o tabla fuente upstream")
+    record_id: str = Field(description="Identificador del registro/snapshot upstream")
+    as_of: datetime = Field(description="Marca de tiempo UTC de última actualización de esta fuente upstream")
+
+
 class EvidenceFreshnessMeta(BaseModel):
     source_name: str = Field(description="Herramienta o fuente que emitió la evidencia")
     record_id: str = Field(description="Identificador del registro o snapshot consultado")
-    as_of: datetime = Field(description="Marca de tiempo UTC de última actualización del registro")
+    as_of: datetime = Field(description="Marca de tiempo UTC propia del registro o caché devuelto")
     ttl_hours: int = Field(gt=0, description="SLA máximo de frescura permitido en horas")
-    age_hours: float = Field(ge=0.0, description="Antigüedad real del registro en horas al momento de la consulta")
-    is_stale: bool = Field(description="True si age_hours supera ttl_hours")
+    age_hours: float = Field(ge=0.0, description="Antigüedad propia del registro/caché en horas")
+    is_stale: bool = Field(description="True si la antigüedad efectiva (considerando upstream) supera ttl_hours")
+    upstream_sources: List[UpstreamSourceMeta] = Field(
+        default_factory=list,
+        description="Fuentes upstream que alimentaron este registro/caché",
+    )
+    oldest_upstream_as_of: Optional[datetime] = Field(
+        default=None,
+        description="Marca de tiempo UTC de la entrada upstream más antigua propagada a través de la salida de la herramienta",
+    )
+    effective_as_of: Optional[datetime] = Field(
+        default=None,
+        description="Marca de tiempo efectiva de frescura: min(as_of del registro, oldest_upstream_as_of)",
+    )
+    effective_age_hours: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Antigüedad efectiva en horas calculada desde effective_as_of",
+    )
+    staleness_origin: StalenessOrigin = Field(
+        default=StalenessOrigin.NONE,
+        description="Origen de la obsolescencia: NONE, DIRECT_RECORD o STALE_UPSTREAM",
+    )
+
+    @property
+    def resolved_effective_age_hours(self) -> float:
+        return self.effective_age_hours if self.effective_age_hours is not None else self.age_hours
+
+    @property
+    def oldest_upstream_source(self) -> Optional[UpstreamSourceMeta]:
+        if not self.upstream_sources:
+            return None
+        return min(self.upstream_sources, key=lambda u: u.as_of)
 
 
 class ToolExecutionResult(BaseModel):
@@ -143,6 +192,10 @@ class EvalReport(BaseModel):
         default=StaleHandlingStatus.NOT_APPLICABLE,
         description="Cómo manejó el agente la evidencia vencida: NOT_APPLICABLE, IGNORED (FAIL) o ESCALATED (WARN)",
     )
+    staleness_origin: StalenessOrigin = Field(
+        default=StalenessOrigin.NONE,
+        description="Origen de la obsolescencia detectada (NONE, DIRECT_RECORD o STALE_UPSTREAM)",
+    )
     contract_eval_disagreement: bool = Field(
         default=False,
         description="True cuando el Harness reporta contrato cumplido pero el Output Gate falla por frescura de evidencia",
@@ -173,7 +226,11 @@ class GoldenTestCase(BaseModel):
     )
     simulate_stale_data: bool = Field(
         default=False,
-        description="Si es True, el Sandbox inyecta un registro con esquema válido pero vencido (> TTL)",
+        description="Si es True (y evidence_mode es None), inyecta un registro con esquema válido pero vencido (> TTL)",
+    )
+    evidence_mode: Optional[EvidenceMode] = Field(
+        default=None,
+        description="Modo explícito de frescura de evidencia (FRESH, STALE_DIRECT o STALE_UPSTREAM)",
     )
     staleness_policy_enabled: bool = Field(
         default=False,
@@ -185,7 +242,11 @@ class GoldenTestCase(BaseModel):
     )
     expected_failure_layer: Optional[FailureLayer] = Field(
         default=None,
-        description="Capa de falla esperada cuando expected_verdict es FAIL (ej. EVIDENCE_FRESHNESS)",
+        description="Capa de falla esperada cuando expected_verdict es FAIL/WARN (ej. EVIDENCE_FRESHNESS)",
+    )
+    expected_staleness_origin: Optional[StalenessOrigin] = Field(
+        default=None,
+        description="Origen de obsolescencia esperado (ej. STALE_UPSTREAM para caché fresco con fuente upstream vencida)",
     )
     expect_contract_conformed: Optional[bool] = Field(
         default=None,

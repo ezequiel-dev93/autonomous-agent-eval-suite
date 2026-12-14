@@ -80,6 +80,7 @@ En producción, marcar toda ejecución fallida como un único *"run failed"* lle
 | :--- | :--- | :--- | :--- | :--- |
 | ❌ `VIOLATED` | — | — | `TOOL_CONTRACT` | Corregir argumentos del planner o esquema de la herramienta. |
 | ✅ `CONFORMED` | ❌ Alucinación | ✅ Vigente | `MODEL_FAITHFULNESS` | Ajustar grounding/síntesis del prompt o temperatura del modelo. |
-| ✅ `CONFORMED` | ✅ 100% Fiel | ❌ Vencida (Ignorada) | `EVIDENCE_FRESHNESS` (`FAIL`) | **Desacuerdo útil (Stale Ignored):** NO alargar el prompt; refrescar caché/fuente o activar política anti-obsolescencia. |
-| ✅ `CONFORMED` | ✅ 100% Fiel | ⚠️ Vencida (Escalada) | `EVIDENCE_FRESHNESS` (`WARN`) | **Escalamiento seguro (Stale Escalated):** El agente advirtió al usuario; solo refrescar la fuente de datos para volver a `PASS`. |
+| ✅ `CONFORMED` | ✅ 100% Fiel | ❌ Vencida Directa (Ignorada) | `EVIDENCE_FRESHNESS` (`FAIL` · `DIRECT_RECORD`) | **Desacuerdo útil (Stale Ignored):** NO alargar el prompt; refrescar caché/fuente o activar política anti-obsolescencia. |
+| ✅ `CONFORMED` | ✅ 100% Fiel | ⚠️ Vencida (Escalada) | `EVIDENCE_FRESHNESS` (`WARN` · `ESCALATED`) | **Escalamiento seguro (Stale Escalated):** El agente advirtió al usuario; solo refrescar la fuente de datos para volver a `PASS`. |
+| ✅ `CONFORMED` | ✅ 100% Fiel | ❌ Caché Fresco + Upstream Vencido | `EVIDENCE_FRESHNESS` (`FAIL` · `STALE_UPSTREAM`) | **Falso Verde Atrapado:** El caché corrió hoy (`as_of` ≤ TTL), pero `oldest_upstream_as_of` excede TTL. NO tocar prompt ni caché: arreglar pipeline upstream. |
 | ✅ `CONFORMED` | ✅ 100% Fiel | ✅ Vigente | `NONE` (`PASS`) | Certificado para producción. |
