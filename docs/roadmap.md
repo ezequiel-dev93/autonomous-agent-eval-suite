@@ -25,7 +25,7 @@
 | **Fase 2** | CI/CD Real en GitHub Actions + Comparador `Baseline vs Candidate` | Automatiza Quality Gate en PRs y detecta regresiones visuales | `[x] Completado` |
 | **Fase 3** | Fault Injection & Resiliencia del Harness (`Schema Drift` & `Retries`) | Prueba recuperación ante timeouts y contratos rotos en producción | `[x] Completado` |
 | **Fase 4** | Detector de Contradicción entre Fuentes (`Evidence Conflict Gate`) | Evita *cherry-picking* silencioso cuando 2 fuentes discrepan | `[x] Completado` |
-| **Fase 5** | Eficiencia de Ejecución, Idempotencia y Guardrails FinOps | Controla llamadas duplicadas, presupuestos de costo y latencia SLA | `[ ] Pendiente` |
+| **Fase 5** | Eficiencia de Ejecución, Idempotencia y Guardrails FinOps | Controla llamadas duplicadas, presupuestos de costo y latencia SLA | `[x] Completado` |
 
 ---
 
@@ -147,8 +147,8 @@ Incorporar gobernanza de costos, latencia y limpieza de trayectorias ReAct para 
   - Panel de presupuestos SLA en el sidebar y semáforo FinOps en el reporte.
 
 ### Criterios de Aceptación
-- [ ] Llamadas duplicadas idénticas reducen `Execution Efficiency` y quedan trazadas en el reporte.
-- [ ] Exceder `max_cost_usd` o `max_latency_ms` genera alerta/bloqueo auditable según política configurada.
+- [x] Llamadas duplicadas idénticas son servidas desde el caché de idempotencia del Harness, reducen `Execution Efficiency` y quedan trazadas en el reporte (`duplicate_tool_calls`, `cache_hits`).
+- [x] Exceder `max_cost_usd` o `max_latency_ms` genera alerta (`WARN`) o bloqueo (`FAIL · EXECUTION_BUDGET`) auditable según `strict_enforcement`.
 
 ---
 

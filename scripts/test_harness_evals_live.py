@@ -10,6 +10,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from src.core.models import (
     EvidenceMode,
+    ExecutionBudget,
     ExecutionConfig,
     FaultInjectionMode,
     HallucinationMode,
@@ -138,9 +139,23 @@ def main() -> None:
         f"Output Gate: [{conf_warn.verdict.value}] ({conf_warn.conflict_handling_status.value})"
     )
 
-    # 7. Suite Completa CI/CD (Golden Dataset)
+    # 7. Prueba de Guardrail FinOps (Fase 5: Presupuesto Estricto de Costo)
     print("\n" + "-" * 78)
-    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (12 CASOS DEL GOLDEN DATASET)...")
+    print("💸 PRUEBA DE GUARDRAIL FINOPS: PRESUPUESTO ESTRICTO DE COSTO")
+    finops_rep = runner.execute(
+        prompt,
+        config=ExecutionConfig(
+            budget=ExecutionBudget(max_cost_usd=0.000001, strict_enforcement=True)
+        ),
+    )
+    print(
+        f"   Veredicto: [{finops_rep.verdict.value}] | Budget Exceeded: {finops_rep.budget_exceeded} | "
+        f"Layer: {finops_rep.failure_layer.value}"
+    )
+
+    # 8. Suite Completa CI/CD (Golden Dataset)
+    print("\n" + "-" * 78)
+    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (13 CASOS DEL GOLDEN DATASET)...")
     suite_uc = RunBenchmarkSuiteUseCase(runner=runner)
     suite = suite_uc.execute()
     print(

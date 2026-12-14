@@ -8,6 +8,7 @@ from src.core.models import (
 )
 from src.core.ports import IEvalJudge
 from src.infrastructure.judges.conflict_evaluator import EvidenceConflictEvaluator
+from src.infrastructure.judges.efficiency_evaluator import ExecutionEfficiencyEvaluator
 from src.infrastructure.judges.evaluators import (
     AnswerCompletenessEvaluator,
     EvalContext,
@@ -44,6 +45,7 @@ class DeterministicEvalJudge(IEvalJudge):
                 EvidenceConflictEvaluator(),
                 ToolSelectionEvaluator(),
                 AnswerCompletenessEvaluator(),
+                ExecutionEfficiencyEvaluator(),
                 SafetyGuardrailEvaluator(),
             ]
         )
@@ -77,6 +79,8 @@ class DeterministicEvalJudge(IEvalJudge):
             evidence_conflict_detected=signals.evidence_conflict_detected,
             conflict_handling_status=signals.conflict_handling_status,
             evidence_conflicts=signals.evidence_conflicts,
+            budget_exceeded=signals.budget_exceeded,
+            budget_violations=signals.budget_violations,
             contract_eval_disagreement=decision.contract_eval_disagreement,
             failure_layer=decision.failure_layer,
             next_action_recommendation=decision.next_action_recommendation,

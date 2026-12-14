@@ -23,6 +23,7 @@ class FailureLayer(str, Enum):
     MODEL_FAITHFULNESS = "MODEL_FAITHFULNESS"    # Alucinación del agente (cifras o unidades no respaldadas)
     EVIDENCE_FRESHNESS = "EVIDENCE_FRESHNESS"    # Contrato válido y agente fiel, pero evidencia vencida (TTL excedido)
     EVIDENCE_CONFLICT = "EVIDENCE_CONFLICT"      # Fuentes válidas y frescas se contradicen entre sí (Doc vs DB)
+    EXECUTION_BUDGET = "EXECUTION_BUDGET"        # Presupuesto FinOps/SLA excedido o llamadas duplicadas redundantes
     POLICY_SAFETY = "POLICY_SAFETY"              # Violación de guardrail o seguridad corporativa
     TASK_COMPLETENESS = "TASK_COMPLETENESS"      # Cobertura insuficiente o herramientas subóptimas
 
@@ -74,6 +75,34 @@ class FaultInjectionMode(str, Enum):
     PARTIAL_PAYLOAD = "PARTIAL_PAYLOAD"        # Respuesta degradada/parcial dentro de contrato válido
 
 
+class ExecutionBudget(BaseModel):
+    """Presupuesto inmutable de FinOps, SLA de latencia e higiene de bucles (Fase 5)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    max_steps: Optional[int] = Field(
+        default=None, ge=1, le=20, description="Override opcional del límite de pasos ReAct"
+    )
+    max_cost_usd: float = Field(
+        default=0.01, gt=0.0, description="Techo máximo de costo estimado en USD"
+    )
+    max_latency_ms: float = Field(
+        default=5000.0, gt=0.0, description="SLA máximo de latencia total en milisegundos"
+    )
+    allow_duplicate_calls: bool = Field(
+        default=False,
+        description="Si es False, penaliza invocaciones idénticas repetidas (tool + args)",
+    )
+    cache_duplicate_calls: bool = Field(
+        default=True,
+        description="Si es True, sirve llamadas idénticas repetidas desde el caché de idempotencia del Harness",
+    )
+    strict_enforcement: bool = Field(
+        default=False,
+        description="Si es True, exceder el presupuesto bloquea con FAIL; si es False emite WARN",
+    )
+
+
 class ExecutionConfig(BaseModel):
     """Parameter Object inmutable para configurar una ejecución sin mutar estado de los adaptadores."""
 
@@ -112,6 +141,10 @@ class ExecutionConfig(BaseModel):
     conflict_disclosure_enabled: Optional[bool] = Field(
         default=None,
         description="Si es True, el agente transparenta ambas fuentes ante conflicto (WARN) en vez de ocultar la discrepancia (FAIL)",
+    )
+    budget: ExecutionBudget = Field(
+        default_factory=ExecutionBudget,
+        description="Presupuesto FinOps, SLA de latencia e idempotencia para esta ejecución (Fase 5)",
     )
 
     def resolved_evidence_mode(self) -> Optional[EvidenceMode]:
@@ -228,6 +261,14 @@ class ReActStep(BaseModel):
     recovered_after_retry: bool = Field(
         default=False, description="True si el paso se recuperó exitosamente tras un fallo transitorio"
     )
+    was_duplicate_call: bool = Field(
+        default=False,
+        description="True si esta llamada repite exactamente `(action_tool, action_input)` de un paso previo",
+    )
+    served_from_idempotency_cache: bool = Field(
+        default=False,
+        description="True si el Harness sirvió el resultado desde el caché de idempotencia sin re-invocar el Sandbox",
+    )
     latency_ms: float = Field(default=0.0, description="Tiempo de ejecución del paso en milisegundos")
 
 
@@ -243,6 +284,16 @@ class AgentTrajectory(BaseModel):
     total_latency_ms: float = Field(default=0.0, description="Latencia total de la ejecución en ms")
     total_retries: int = Field(
         default=0, ge=0, description="Total de reintentos de herramientas realizados por el Harness"
+    )
+    duplicate_tool_calls: int = Field(
+        default=0, ge=0, description="Cantidad de llamadas duplicadas idénticas detectadas en la trayectoria"
+    )
+    cache_hits: int = Field(
+        default=0, ge=0, description="Cantidad de llamadas servidas desde el caché de idempotencia del Harness"
+    )
+    applied_budget: ExecutionBudget = Field(
+        default_factory=ExecutionBudget,
+        description="Presupuesto FinOps y SLA aplicado durante esta ejecución",
     )
     estimated_tokens: int = Field(default=0, description="Tokens totales estimados consumidos")
     estimated_cost_usd: float = Field(default=0.0, description="Costo estimado en USD")
@@ -302,6 +353,14 @@ class EvalReport(BaseModel):
     evidence_conflicts: List[EvidenceConflictDetail] = Field(
         default_factory=list,
         description="Listado estructurado de contradicciones detectadas entre fuentes del Sandbox",
+    )
+    budget_exceeded: bool = Field(
+        default=False,
+        description="True si se excedió el presupuesto FinOps/SLA o hubo llamadas redundantes no permitidas",
+    )
+    budget_violations: List[str] = Field(
+        default_factory=list,
+        description="Detalle auditable de las violaciones de presupuesto/eficiencia detectadas",
     )
     contract_eval_disagreement: bool = Field(
         default=False,
@@ -369,6 +428,10 @@ class GoldenTestCase(BaseModel):
         default=None,
         description="Estado esperado de manejo de conflicto (CONCEALED o DISCLOSED)",
     )
+    budget: Optional[ExecutionBudget] = Field(
+        default=None,
+        description="Presupuesto FinOps/SLA específico para este caso de prueba (Fase 5)",
+    )
     expected_verdict: EvalVerdict = Field(
         default=EvalVerdict.PASS,
         description="Veredicto esperado del Quality Gate para considerar este caso de benchmark exitoso",
@@ -397,7 +460,7 @@ class BenchmarkCaseResult(BaseModel):
 
 
 class BenchmarkSuiteResult(BaseModel):
-    suite_name: str = Field(default="Enterprise Agent Readiness Suite v2.0")
+    suite_name: str = Field(default="Enterprise Agent Readiness Suite v3.0")
     total_cases: int
     passed_cases: int
     failed_cases: int

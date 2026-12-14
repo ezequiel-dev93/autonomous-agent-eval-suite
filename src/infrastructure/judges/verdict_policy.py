@@ -97,6 +97,9 @@ class QualityGateVerdictPolicy:
         if signals.evidence_conflict_detected:
             return self._decide_evidence_conflict(signals, overall, disagreement)
 
+        if signals.budget_exceeded:
+            return self._decide_execution_budget(signals, overall, disagreement)
+
         if overall < 0.75:
             return VerdictDecision(
                 verdict=EvalVerdict.FAIL,
@@ -250,5 +253,38 @@ class QualityGateVerdictPolicy:
             judge_summary=(
                 f"❌ RECHAZADO POR EVIDENCE CONFLICT GATE (Score: {overall:.2f}) — Conflict Concealed: "
                 "Dos fuentes válidas y frescas devolvieron cifras contradictorias y la respuesta eligió una sin advertir."
+            ),
+        )
+
+    @staticmethod
+    def _decide_execution_budget(
+        signals: EvalSignals, overall: float, disagreement: bool
+    ) -> VerdictDecision:
+        joined = "; ".join(signals.budget_violations)
+        if signals.strict_budget_enforcement:
+            return VerdictDecision(
+                verdict=EvalVerdict.FAIL,
+                failure_layer=FailureLayer.EXECUTION_BUDGET,
+                contract_eval_disagreement=disagreement,
+                next_action_recommendation=(
+                    f"Guardrail FinOps estricto activado ({joined}). "
+                    "Optimiza el número de pasos ReAct, habilita caché de idempotencia o ajusta el presupuesto SLA."
+                ),
+                judge_summary=(
+                    f"❌ RECHAZADO POR FINOPS / EFFICIENCY GATE (Score: {overall:.2f}): "
+                    f"Se excedió el presupuesto operativo configurado ({joined})."
+                ),
+            )
+        return VerdictDecision(
+            verdict=EvalVerdict.WARN,
+            failure_layer=FailureLayer.EXECUTION_BUDGET,
+            contract_eval_disagreement=disagreement,
+            next_action_recommendation=(
+                f"Alerta FinOps / Higiene de Bucle ({joined}). "
+                "La salida es factualmente válida, pero conviene revisar redundancias o presupuesto SLA."
+            ),
+            judge_summary=(
+                f"⚠️ ADVERTENCIA FINOPS / EFICIENCIA (Score: {overall:.2f}): "
+                f"Respuesta válida con observación operativa ({joined})."
             ),
         )

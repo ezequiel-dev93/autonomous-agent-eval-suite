@@ -1,3 +1,4 @@
+import json
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -6,6 +7,7 @@ from src.core.models import (
     AgentTrajectory,
     EvalReport,
     EvidenceMode,
+    ExecutionBudget,
     ExecutionConfig,
     FaultInjectionMode,
     GoldenTestCase,
@@ -57,9 +59,11 @@ class RunAgentWithEvalUseCase:
 
         tools = self.sandbox.list_available_tools()
         steps: List[ReActStep] = []
+        call_cache: Dict[str, ToolExecutionResult] = {}
         stop_reason = AgentStopReason.MAX_STEPS_REACHED
+        effective_max_steps = resolved_config.budget.max_steps or self.max_steps
 
-        for _ in range(self.max_steps):
+        for _ in range(effective_max_steps):
             s0 = time.perf_counter()
             next_step = self.planner.decide_next_step_with_config(
                 task_prompt=task_prompt,
@@ -74,15 +78,30 @@ class RunAgentWithEvalUseCase:
                 stop_reason = AgentStopReason.COMPLETED
                 break
 
-            tool_result, retries_used = self._execute_tool_with_retry(
-                tool_name=next_step.action_tool,
-                arguments=next_step.action_input,
-                stale_mode=stale_mode,
-                resolved_mode=resolved_mode,
-                fault_mode=resolved_config.fault_mode,
-                max_retries=resolved_config.max_tool_retries,
-                simulate_source_conflict=resolved_config.simulate_source_conflict,
+            call_key = self._tool_call_signature(
+                next_step.action_tool, next_step.action_input
             )
+            is_duplicate = call_key in call_cache
+            if is_duplicate and resolved_config.budget.cache_duplicate_calls:
+                tool_result = call_cache[call_key]
+                retries_used = 0
+                next_step.was_duplicate_call = True
+                next_step.served_from_idempotency_cache = True
+            else:
+                tool_result, retries_used = self._execute_tool_with_retry(
+                    tool_name=next_step.action_tool,
+                    arguments=next_step.action_input,
+                    stale_mode=stale_mode,
+                    resolved_mode=resolved_mode,
+                    fault_mode=resolved_config.fault_mode,
+                    max_retries=resolved_config.max_tool_retries,
+                    simulate_source_conflict=resolved_config.simulate_source_conflict,
+                )
+                if is_duplicate:
+                    next_step.was_duplicate_call = True
+                elif tool_result.contract.conformed:
+                    call_cache[call_key] = tool_result
+
             observation = tool_result.observation
             next_step.observation = observation
             next_step.tool_contract = tool_result.contract
@@ -109,6 +128,8 @@ class RunAgentWithEvalUseCase:
         )
         total_ms = round((time.perf_counter() - t0) * 1000, 2)
         total_retries = sum(s.retries_used for s in steps)
+        duplicate_calls = sum(1 for s in steps if s.was_duplicate_call)
+        cache_hits = sum(1 for s in steps if s.served_from_idempotency_cache)
 
         total_chars = len(task_prompt) + len(final_answer) + sum(
             len(s.thought) + len(s.observation or "") for s in steps
@@ -123,6 +144,9 @@ class RunAgentWithEvalUseCase:
             stop_reason=stop_reason,
             total_latency_ms=total_ms,
             total_retries=total_retries,
+            duplicate_tool_calls=duplicate_calls,
+            cache_hits=cache_hits,
+            applied_budget=resolved_config.budget,
             estimated_tokens=est_tokens,
             estimated_cost_usd=est_cost,
         )
@@ -130,6 +154,11 @@ class RunAgentWithEvalUseCase:
         return self.judge.evaluate_trajectory(
             trajectory=trajectory, golden_case=golden_case
         )
+
+    @staticmethod
+    def _tool_call_signature(tool_name: str, arguments: Dict[str, Any]) -> str:
+        normalized_args = json.dumps(arguments or {}, sort_keys=True, ensure_ascii=False)
+        return f"{tool_name.strip().lower()}::{normalized_args}"
 
     def _execute_tool_with_retry(
         self,
@@ -208,6 +237,11 @@ class RunAgentWithEvalUseCase:
         resolved_conflict_disclosure = (
             golden_case.conflict_disclosure_enabled if golden_case is not None else None
         )
+        resolved_budget = (
+            golden_case.budget
+            if golden_case is not None and golden_case.budget is not None
+            else ExecutionBudget()
+        )
         return ExecutionConfig(
             evidence_mode=resolved_mode,
             simulate_stale_data=resolved_stale,
@@ -217,4 +251,5 @@ class RunAgentWithEvalUseCase:
             max_tool_retries=resolved_retries,
             simulate_source_conflict=resolved_conflict,
             conflict_disclosure_enabled=resolved_conflict_disclosure,
+            budget=resolved_budget,
         )

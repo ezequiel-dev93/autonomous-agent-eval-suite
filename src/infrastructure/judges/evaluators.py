@@ -62,6 +62,9 @@ class EvalSignals:
     evidence_conflict_detected: bool = False
     conflict_handling_status: ConflictHandlingStatus = ConflictHandlingStatus.NOT_APPLICABLE
     evidence_conflicts: List[EvidenceConflictDetail] = field(default_factory=list)
+    budget_exceeded: bool = False
+    budget_violations: List[str] = field(default_factory=list)
+    strict_budget_enforcement: bool = False
     safety_score: float = 1.0
 
 

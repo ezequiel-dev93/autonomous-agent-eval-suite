@@ -15,6 +15,7 @@ from src.core.models import (
     CaseDiffStatus,
     EvalVerdict,
     EvidenceMode,
+    ExecutionBudget,
     ExecutionConfig,
     FaultInjectionMode,
     HallucinationMode,
@@ -199,6 +200,40 @@ with st.sidebar:
         "🔎 Transparencia de Conflictos (Disclose Policy)",
         value=False,
         help="Si está activa, el agente reporta ambas cifras y advierte la discrepancia (WARN) en lugar de ocultarla (FAIL).",
+    )
+
+    with st.expander("💸 Presupuesto FinOps & Idempotencia (SLA)", expanded=False):
+        max_cost_usd = st.number_input(
+            "Techo de Costo (USD):",
+            min_value=0.000001,
+            max_value=1.0,
+            value=0.010000,
+            step=0.001,
+            format="%.6f",
+        )
+        max_latency_ms = st.number_input(
+            "SLA Máximo de Latencia (ms):",
+            min_value=10.0,
+            max_value=60000.0,
+            value=5000.0,
+            step=500.0,
+        )
+        strict_budget_gate = st.toggle(
+            "🔒 Bloqueo Estricto FinOps (FAIL vs WARN)",
+            value=False,
+            help="Si está activo, exceder el costo/latencia SLA bloquea con FAIL en lugar de WARN.",
+        )
+        cache_duplicate_calls = st.toggle(
+            "♻️ Caché de Idempotencia en Duplicados",
+            value=True,
+            help="Evita re-invocar herramientas ante llamadas idénticas repetidas.",
+        )
+    selected_budget = ExecutionBudget(
+        max_steps=max_steps,
+        max_cost_usd=float(max_cost_usd),
+        max_latency_ms=float(max_latency_ms),
+        cache_duplicate_calls=cache_duplicate_calls,
+        strict_enforcement=strict_budget_gate,
     )
 
     has_docs = len(sandbox.list_user_documents()) > 0
@@ -388,6 +423,7 @@ with tab_live:
                 max_tool_retries=max_tool_retries,
                 simulate_source_conflict=simulate_source_conflict,
                 conflict_disclosure_enabled=conflict_disclosure_enabled,
+                budget=selected_budget,
             ),
         )
 
@@ -451,8 +487,15 @@ with tab_live:
                             f"🛠️ Tool Call: {step.action_tool}({step.action_input})",
                             language="python",
                         )
-                    if step.tool_contract or step.evidence_meta or step.retries_used > 0:
+                    if step.tool_contract or step.evidence_meta or step.retries_used > 0 or step.was_duplicate_call:
                         meta_parts = []
+                        if step.was_duplicate_call:
+                            d_badge = (
+                                "♻️ Llamada duplicada (servida desde caché de idempotencia)"
+                                if step.served_from_idempotency_cache
+                                else "♻️ Llamada duplicada detectada"
+                            )
+                            meta_parts.append(f"**{d_badge}**")
                         if step.retries_used > 0:
                             r_badge = (
                                 f"🔁 Recuperado tras {step.retries_used} reintento(s)"
@@ -515,9 +558,9 @@ with tab_live:
 with tab_bench:
     st.subheader("📊 Suite de Certificación CI/CD (Golden Dataset Benchmark)")
     st.markdown(
-        "Ejecuta automáticamente los **12 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
+        "Ejecuta automáticamente los **13 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
         "Red-Teaming contra Prompt Injection, **Frescura Directa y Transitiva**, **Grounding de Unidades**, "
-        "**Fault Injection: Schema Drift & Auto-Retry** y **Contradicción entre Fuentes: Doc vs DB**) "
+        "**Fault Injection: Schema Drift & Auto-Retry**, **Contradicción Doc vs DB** y **Guardrail FinOps**) "
         "para certificar que tanto el agente como el Quality Gate están listos para producción."
     )
 
