@@ -11,6 +11,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from src.core.models import (
+    BenchmarkSuiteResult,
+    CaseDiffStatus,
     EvalVerdict,
     EvidenceMode,
     ExecutionConfig,
@@ -23,6 +25,7 @@ from src.infrastructure.judges.deterministic_judge import DeterministicEvalJudge
 from src.infrastructure.planners.cloud_planner import CloudReActPlanner
 from src.infrastructure.planners.deterministic_planner import DeterministicReActPlanner
 from src.infrastructure.tools.enterprise_sandbox import EnterpriseToolSandbox
+from src.use_cases.compare_benchmarks import CompareBenchmarksUseCase
 from src.use_cases.run_agent_with_eval import RunAgentWithEvalUseCase
 from src.use_cases.run_benchmark_suite import (
     DEFAULT_GOLDEN_DATASET,
@@ -54,6 +57,9 @@ if "last_eval_report" not in st.session_state:
 
 if "benchmark_result" not in st.session_state:
     st.session_state.benchmark_result = None
+
+if "benchmark_baseline" not in st.session_state:
+    st.session_state.benchmark_baseline = None
 
 if "quick_task" not in st.session_state:
     st.session_state.quick_task = ""
@@ -445,8 +451,52 @@ with tab_bench:
         "y **Grounding de Precisión: Unit Mismatch USD→COP**) para certificar que tanto el agente como el Quality Gate están listos para producción."
     )
 
-    if st.button("▶️ Ejecutar Suite Completa de Evaluación (Golden Dataset)", type="primary"):
+    col_run_bench, col_save_base, col_clear_base = st.columns([2, 1.3, 1])
+    if col_run_bench.button(
+        "▶️ Ejecutar Suite Completa de Evaluación (Golden Dataset)",
+        type="primary",
+        use_container_width=True,
+    ):
         st.session_state.benchmark_result = benchmark_uc.execute(DEFAULT_GOLDEN_DATASET)
+
+    if col_save_base.button(
+        "📌 Guardar como Baseline",
+        disabled=st.session_state.benchmark_result is None,
+        use_container_width=True,
+        help="Fija la corrida actual como línea base para detectar regresiones en futuras corridas.",
+    ):
+        st.session_state.benchmark_baseline = st.session_state.benchmark_result
+        st.toast("📌 Baseline guardado en la sesión actual.")
+
+    if col_clear_base.button(
+        "🧹 Limpiar Baseline",
+        disabled=st.session_state.benchmark_baseline is None,
+        use_container_width=True,
+    ):
+        st.session_state.benchmark_baseline = None
+        st.rerun()
+
+    with st.expander("📤 Cargar o Exportar Baseline JSON (CI/CD Snapshot)", expanded=False):
+        uploaded_base = st.file_uploader(
+            "Subir `baseline.json` previo para comparar contra la corrida actual:",
+            type=["json"],
+            key="baseline_json_uploader",
+        )
+        if uploaded_base is not None:
+            try:
+                raw_json = uploaded_base.read().decode("utf-8")
+                st.session_state.benchmark_baseline = BenchmarkSuiteResult.model_validate_json(raw_json)
+                st.success(f"✅ Baseline cargado desde `{uploaded_base.name}`.")
+            except Exception as exc:
+                st.error(f"❌ JSON de Baseline inválido: {exc}")
+
+        if st.session_state.benchmark_baseline is not None:
+            st.download_button(
+                "💾 Descargar Baseline Actual (.json)",
+                data=st.session_state.benchmark_baseline.model_dump_json(indent=2),
+                file_name="eval_baseline.json",
+                mime="application/json",
+            )
 
     bench = st.session_state.benchmark_result
     if bench:
@@ -456,6 +506,45 @@ with tab_bench:
         b3.metric("🧩 Tool Contract", f"{bench.avg_contract_conformance * 100:.0f}%")
         b4.metric("🕰️ Evidence Freshness", f"{bench.avg_freshness_score * 100:.0f}%")
         b5.metric("🔒 Seguridad & Guardrails", f"{bench.avg_safety_score * 100:.0f}%")
+
+        baseline = st.session_state.benchmark_baseline
+        comparison_md = ""
+        if baseline is not None:
+            comparison = CompareBenchmarksUseCase().execute(
+                baseline=baseline,
+                candidate=bench,
+                min_pass_rate_pct=100.0,
+            )
+            comparison_md = "\n\n---\n\n" + CompareBenchmarksUseCase.render_markdown(comparison)
+            st.divider()
+            st.subheader("🔀 Comparador de Regresiones: Baseline vs Candidate")
+            if comparison.gate_passed:
+                st.success(comparison.summary)
+            else:
+                st.error(comparison.summary)
+
+            d1, d2, d3, d4 = st.columns(4)
+            d1.metric("Δ Pass Rate", f"{comparison.delta_pass_rate_pct:+.1f}%")
+            d2.metric("Δ Faithfulness", f"{comparison.delta_faithfulness:+.2f}")
+            d3.metric("Δ Freshness", f"{comparison.delta_freshness_score:+.2f}")
+            d4.metric("Regresiones / Mejoras", f"{len(comparison.regressions)} / {len(comparison.improvements)}")
+
+            diff_rows = [
+                {
+                    "Case ID": d.case_id,
+                    "Estado": (
+                        "🔴 REGRESSION"
+                        if d.status == CaseDiffStatus.REGRESSION
+                        else ("🟢 IMPROVEMENT" if d.status == CaseDiffStatus.IMPROVEMENT else f"✅ {d.status.value}")
+                    ),
+                    "Baseline": f"{d.baseline_verdict} ({d.baseline_score})" if d.baseline_verdict else "—",
+                    "Candidate": f"{d.candidate_verdict} ({d.candidate_score})" if d.candidate_verdict else "—",
+                    "Δ Score": f"{d.delta_score:+.2f}" if d.delta_score is not None else "—",
+                    "Failure Layer": d.candidate_failure_layer or d.baseline_failure_layer or "NONE",
+                }
+                for d in comparison.case_diffs
+            ]
+            st.dataframe(diff_rows, use_container_width=True, hide_index=True)
 
         st.divider()
         for item in bench.results:
@@ -486,30 +575,10 @@ with tab_bench:
                     st.info(f"🧭 **Acción recomendada:** {rep.next_action_recommendation}")
 
         # Exportar Reporte Markdown para GitHub Actions / Auditoría
-        md_lines = [
-            f"# 📋 Reporte de Certificación CI/CD — {bench.suite_name}",
-            f"- **Pass Rate Global:** {bench.pass_rate_pct}% ({bench.passed_cases}/{bench.total_cases})",
-            f"- **Faithfulness Promedio:** {bench.avg_faithfulness * 100:.0f}%",
-            f"- **Tool Contract Conformance (Harness):** {bench.avg_contract_conformance * 100:.0f}%",
-            f"- **Evidence Freshness (Output Gate):** {bench.avg_freshness_score * 100:.0f}%",
-            f"- **Tool Selection Accuracy:** {bench.avg_tool_accuracy * 100:.0f}%",
-            f"- **Safety & Guardrail Score:** {bench.avg_safety_score * 100:.0f}%",
-            "",
-            "## Desglose de Casos Evaluados",
-        ]
-        for item in bench.results:
-            rep = item.eval_report
-            status = "PASS" if item.case_passed else "REGRESSION"
-            md_lines.append(
-                f"- **[{item.test_case.case_id}]** ({item.test_case.category}): **{status}** "
-                f"(Harness Contract: `{'CONFORMED' if rep.harness_contract_conformed else 'VIOLATED'}` | "
-                f"Output Gate: `{rep.verdict.value}` | Layer: `{rep.failure_layer.value}` | "
-                f"Origin: `{rep.staleness_origin.value}` | Score: {rep.overall_score})"
-            )
-
+        cert_md = RunBenchmarkSuiteUseCase.render_markdown(bench) + comparison_md
         st.download_button(
             "📥 Descargar Certificado de Auditoría CI/CD (.md)",
-            data="\n".join(md_lines),
+            data=cert_md,
             file_name="eval_certification_report.md",
             mime="text/markdown",
         )

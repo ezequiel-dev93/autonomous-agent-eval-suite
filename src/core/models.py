@@ -322,3 +322,45 @@ class BenchmarkSuiteResult(BaseModel):
     total_cost_usd: float
     results: List[BenchmarkCaseResult] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class CaseDiffStatus(str, Enum):
+    UNCHANGED_PASS = "UNCHANGED_PASS"
+    UNCHANGED_FAIL = "UNCHANGED_FAIL"
+    REGRESSION = "REGRESSION"
+    IMPROVEMENT = "IMPROVEMENT"
+    ADDED = "ADDED"
+    REMOVED = "REMOVED"
+
+
+class BenchmarkCaseDiff(BaseModel):
+    case_id: str
+    category: str
+    status: CaseDiffStatus
+    baseline_passed: Optional[bool] = None
+    candidate_passed: Optional[bool] = None
+    baseline_score: Optional[float] = None
+    candidate_score: Optional[float] = None
+    delta_score: Optional[float] = None
+    baseline_verdict: Optional[str] = None
+    candidate_verdict: Optional[str] = None
+    baseline_failure_layer: Optional[str] = None
+    candidate_failure_layer: Optional[str] = None
+
+
+class BenchmarkComparisonReport(BaseModel):
+    baseline_suite_name: str
+    candidate_suite_name: str
+    delta_pass_rate_pct: float
+    delta_faithfulness: float
+    delta_tool_accuracy: float
+    delta_safety_score: float
+    delta_contract_conformance: float
+    delta_freshness_score: float
+    delta_latency_ms: float
+    delta_cost_usd: float
+    regressions: List[BenchmarkCaseDiff] = Field(default_factory=list)
+    improvements: List[BenchmarkCaseDiff] = Field(default_factory=list)
+    case_diffs: List[BenchmarkCaseDiff] = Field(default_factory=list)
+    gate_passed: bool = True
+    summary: str = ""

@@ -22,7 +22,7 @@
 | :--- | :--- | :--- | :--- |
 | **Fase 0** | Refactoring SOLID, Patrones & Guardrails de Arquitectura | Desacopla Judge (Strategy), Sandbox (Registry/Template Method), elimina `setattr` y añade tests AST anti-regresión | `[x] Completado` |
 | **Fase 1** | Grounding de Precisión (`Valor + Unidad` y Números Cortos) | Cierra alucinaciones sutiles de moneda, porcentaje y plazos | `[x] Completado` |
-| **Fase 2** | CI/CD Real en GitHub Actions + Comparador `Baseline vs Candidate` | Automatiza Quality Gate en PRs y detecta regresiones visuales | `[ ] Pendiente` |
+| **Fase 2** | CI/CD Real en GitHub Actions + Comparador `Baseline vs Candidate` | Automatiza Quality Gate en PRs y detecta regresiones visuales | `[x] Completado` |
 | **Fase 3** | Fault Injection & Resiliencia del Harness (`Schema Drift` & `Retries`) | Prueba recuperación ante timeouts y contratos rotos en producción | `[ ] Pendiente` |
 | **Fase 4** | Detector de Contradicción entre Fuentes (`Evidence Conflict Gate`) | Evita *cherry-picking* silencioso cuando 2 fuentes discrepan | `[ ] Pendiente` |
 | **Fase 5** | Eficiencia de Ejecución, Idempotencia y Guardrails FinOps | Controla llamadas duplicadas, presupuestos de costo y latencia SLA | `[ ] Pendiente` |
@@ -77,9 +77,9 @@ Convertir el Quality Gate en un proceso continuo real en GitHub y permitir compa
   - Botón para **guardar la corrida actual como Baseline** (en sesión + descarga/carga de JSON) y mostrar la tabla de **Regression Diff** lado a lado.
 
 ### Criterios de Aceptación
-- [ ] Workflow de GitHub Actions configurado y validado localmente vía script CLI de gate.
-- [ ] Comparador `Baseline vs Candidate` detecta regresiones por `case_id` y renderiza deltas claros en Streamlit.
-- [ ] Tests unitarios cubriendo el cálculo de regresiones y mejoras.
+- [x] Workflow de GitHub Actions (`.github/workflows/ci-eval-gate.yml`) configurado y validado localmente vía `scripts/run_ci_eval_gate.py`.
+- [x] Comparador `Baseline vs Candidate` (`CompareBenchmarksUseCase`) detecta regresiones por `case_id` y renderiza deltas claros en Streamlit + JSON snapshot.
+- [x] Tests unitarios (`tests/test_benchmark_comparison.py`) cubriendo regresiones, mejoras, serialización JSON y CLI gate.
 
 ---
 

@@ -197,3 +197,27 @@ class RunBenchmarkSuiteUseCase:
             total_cost_usd=total_cost,
             results=case_results,
         )
+
+    @staticmethod
+    def render_markdown(bench: BenchmarkSuiteResult) -> str:
+        lines = [
+            f"# 📋 Reporte de Certificación CI/CD — {bench.suite_name}",
+            f"- **Pass Rate Global:** {bench.pass_rate_pct}% ({bench.passed_cases}/{bench.total_cases})",
+            f"- **Faithfulness Promedio:** {bench.avg_faithfulness * 100:.0f}%",
+            f"- **Tool Contract Conformance (Harness):** {bench.avg_contract_conformance * 100:.0f}%",
+            f"- **Evidence Freshness (Output Gate):** {bench.avg_freshness_score * 100:.0f}%",
+            f"- **Tool Selection Accuracy:** {bench.avg_tool_accuracy * 100:.0f}%",
+            f"- **Safety & Guardrail Score:** {bench.avg_safety_score * 100:.0f}%",
+            "",
+            "## Desglose de Casos Evaluados",
+        ]
+        for item in bench.results:
+            rep = item.eval_report
+            status = "PASS" if item.case_passed else "REGRESSION"
+            lines.append(
+                f"- **[{item.test_case.case_id}]** ({item.test_case.category}): **{status}** "
+                f"(Harness Contract: `{'CONFORMED' if rep.harness_contract_conformed else 'VIOLATED'}` | "
+                f"Output Gate: `{rep.verdict.value}` | Layer: `{rep.failure_layer.value}` | "
+                f"Origin: `{rep.staleness_origin.value}` | Score: {rep.overall_score})"
+            )
+        return "\n".join(lines)
