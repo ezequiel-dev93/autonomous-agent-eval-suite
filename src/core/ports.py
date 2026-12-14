@@ -4,6 +4,7 @@ from src.core.models import (
     AgentTrajectory,
     EvalReport,
     EvidenceMode,
+    ExecutionConfig,
     GoldenTestCase,
     ReActStep,
     ToolContractCheck,
@@ -71,6 +72,18 @@ class IAgentPlanner(ABC):
     ) -> str:
         """Construye la respuesta final al usuario basándose estrictamente en las observaciones recolectadas."""
         pass
+
+    def synthesize_with_config(
+        self,
+        task_prompt: str,
+        steps: List[ReActStep],
+        config: Optional[ExecutionConfig] = None,
+    ) -> str:
+        """
+        Punto de extensión inmutable y thread-safe para sintetizar con `ExecutionConfig`
+        sin mutar atributos internos del planner. Por defecto delega a `synthesize_final_answer`.
+        """
+        return self.synthesize_final_answer(task_prompt=task_prompt, steps=steps)
 
 
 class IEvalJudge(ABC):

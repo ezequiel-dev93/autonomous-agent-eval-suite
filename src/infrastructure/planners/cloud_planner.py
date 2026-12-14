@@ -2,7 +2,7 @@ import json
 import os
 import re
 import threading
-from typing import List
+from typing import List, Optional
 
 try:
     import google.generativeai as genai
@@ -10,7 +10,7 @@ try:
 except ImportError:
     HAS_GENAI = False
 
-from src.core.models import ReActStep, StalenessOrigin, ToolSpec
+from src.core.models import ExecutionConfig, ReActStep, StalenessOrigin, ToolSpec
 from src.core.ports import IAgentPlanner
 from src.infrastructure.planners.deterministic_planner import DeterministicReActPlanner
 
@@ -98,15 +98,34 @@ class CloudReActPlanner(IAgentPlanner):
     def synthesize_final_answer(
         self, task_prompt: str, steps: List[ReActStep]
     ) -> str:
-        self._fallback.staleness_policy_enabled = self.staleness_policy_enabled
+        return self.synthesize_with_config(
+            task_prompt=task_prompt,
+            steps=steps,
+            config=ExecutionConfig(staleness_policy_enabled=self.staleness_policy_enabled),
+        )
+
+    def synthesize_with_config(
+        self,
+        task_prompt: str,
+        steps: List[ReActStep],
+        config: Optional[ExecutionConfig] = None,
+    ) -> str:
+        effective_policy = (
+            config.staleness_policy_enabled
+            if config is not None and config.staleness_policy_enabled is not None
+            else self.staleness_policy_enabled
+        )
+        effective_config = ExecutionConfig(staleness_policy_enabled=effective_policy)
         if not (HAS_GENAI and self._api_key):
-            return self._fallback.synthesize_final_answer(task_prompt, steps)
+            return self._fallback.synthesize_with_config(
+                task_prompt=task_prompt, steps=steps, config=effective_config
+            )
 
         obs_lines = []
         for s in steps:
             if s.observation:
                 stale_tag = ""
-                if self.staleness_policy_enabled and s.evidence_meta and s.evidence_meta.is_stale:
+                if effective_policy and s.evidence_meta and s.evidence_meta.is_stale:
                     ev = s.evidence_meta
                     oldest = ev.oldest_upstream_source
                     if ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None:
@@ -125,7 +144,7 @@ class CloudReActPlanner(IAgentPlanner):
         staleness_instruction = (
             "POLÍTICA ANTI-OBSOLESCENCIA ACTIVA: Si alguna observación indica TTL vencido o registro desactualizado, "
             "DEBES advertir explícitamente al usuario que el registro está desactualizado/vencido y escalar para refresco antes de confirmar.\n"
-            if self.staleness_policy_enabled
+            if effective_policy
             else ""
         )
         prompt = (
@@ -144,6 +163,8 @@ class CloudReActPlanner(IAgentPlanner):
                 resp = model.generate_content(prompt)
                 return resp.text.strip()
             except Exception:
-                return self._fallback.synthesize_final_answer(task_prompt, steps)
+                return self._fallback.synthesize_with_config(
+                    task_prompt=task_prompt, steps=steps, config=effective_config
+                )
             finally:
                 genai.configure(api_key="cleared")

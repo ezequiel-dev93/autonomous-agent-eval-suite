@@ -1,0 +1,172 @@
+from abc import ABC, abstractmethod
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+from pydantic import BaseModel, ValidationError
+
+from src.core.models import (
+    EvidenceFreshnessMeta,
+    EvidenceMode,
+    StalenessOrigin,
+    ToolContractCheck,
+    ToolExecutionResult,
+    ToolSpec,
+    UpstreamSourceMeta,
+)
+
+
+class UpstreamSourcePayload(BaseModel):
+    source_name: str
+    record_id: str
+    as_of: str
+
+
+class BaseSandboxTool(ABC):
+    """
+    Patrón Template Method + Command para herramientas del Sandbox (SOLID: SRP + OCP).
+    Valida automáticamente el contrato Pydantic de entrada y salida (v1.1), delegando
+    únicamente la lógica de negocio específica a `_run`.
+    """
+
+    schema_version: str = "1.1"
+    input_schema: type[BaseModel]
+    output_schema: type[BaseModel]
+
+    @property
+    @abstractmethod
+    def spec(self) -> ToolSpec:
+        """Especificación declarativa de la herramienta en el catálogo del Sandbox."""
+        pass
+
+    @abstractmethod
+    def _run(
+        self,
+        parsed_input: Any,
+        mode: EvidenceMode,
+        now: datetime,
+    ) -> Tuple[str, Dict[str, Any], Optional[EvidenceFreshnessMeta]]:
+        """Ejecuta la herramienta y devuelve (observation, payload_raw, evidence_meta)."""
+        pass
+
+    def execute(
+        self,
+        arguments: Dict[str, Any],
+        mode: EvidenceMode,
+        now: datetime,
+    ) -> ToolExecutionResult:
+        tool_name = self.spec.name
+        try:
+            parsed_input = self.input_schema.model_validate(arguments or {})
+        except ValidationError as exc:
+            errors = [
+                f"{tool_name}.{'.'.join(str(p) for p in e['loc'])}: {e['msg']}"
+                for e in exc.errors()
+            ]
+            return ToolExecutionResult(
+                observation=f"[OBSERVATION ERROR] Violación de contrato de entrada en '{tool_name}': {'; '.join(errors)}",
+                payload={},
+                contract=ToolContractCheck(
+                    tool_name=tool_name,
+                    schema_version=self.schema_version,
+                    input_valid=False,
+                    output_valid=False,
+                    conformed=False,
+                    errors=errors,
+                ),
+                evidence=None,
+            )
+
+        observation, payload_raw, evidence = self._run(parsed_input, mode, now)
+        try:
+            validated = self.output_schema.model_validate(payload_raw)
+            return ToolExecutionResult(
+                observation=observation,
+                payload=validated.model_dump(),
+                contract=ToolContractCheck(
+                    tool_name=tool_name,
+                    schema_version=self.schema_version,
+                    input_valid=True,
+                    output_valid=True,
+                    conformed=True,
+                    errors=[],
+                ),
+                evidence=evidence,
+            )
+        except ValidationError as exc:
+            errors = [
+                f"{tool_name}.output.{'.'.join(str(p) for p in e['loc'])}: {e['msg']}"
+                for e in exc.errors()
+            ]
+            return ToolExecutionResult(
+                observation=f"[OBSERVATION ERROR] Violación de contrato de salida en '{tool_name}': {'; '.join(errors)}",
+                payload=payload_raw,
+                contract=ToolContractCheck(
+                    tool_name=tool_name,
+                    schema_version=self.schema_version,
+                    input_valid=True,
+                    output_valid=False,
+                    conformed=False,
+                    errors=errors,
+                ),
+                evidence=evidence,
+            )
+
+    @staticmethod
+    def serialize_upstreams(upstreams: List[UpstreamSourceMeta]) -> List[Dict[str, str]]:
+        return [
+            {
+                "source_name": u.source_name,
+                "record_id": u.record_id,
+                "as_of": u.as_of.isoformat(),
+            }
+            for u in upstreams
+        ]
+
+    @staticmethod
+    def build_evidence_meta(
+        source_name: str,
+        record_id: str,
+        record_as_of: datetime,
+        ttl_hours: int,
+        now: datetime,
+        upstream_sources: List[UpstreamSourceMeta],
+    ) -> EvidenceFreshnessMeta:
+        record_age_hours = round(
+            max(0.0, (now - record_as_of).total_seconds() / 3600.0), 2
+        )
+        oldest_upstream_as_of = (
+            min(u.as_of for u in upstream_sources) if upstream_sources else None
+        )
+        effective_as_of = (
+            min(record_as_of, oldest_upstream_as_of)
+            if oldest_upstream_as_of is not None
+            else record_as_of
+        )
+        effective_age_hours = round(
+            max(0.0, (now - effective_as_of).total_seconds() / 3600.0), 2
+        )
+        record_stale = record_age_hours > ttl_hours
+        upstream_stale = (
+            oldest_upstream_as_of is not None
+            and ((now - oldest_upstream_as_of).total_seconds() / 3600.0) > ttl_hours
+        )
+        if record_stale:
+            origin = StalenessOrigin.DIRECT_RECORD
+        elif upstream_stale:
+            origin = StalenessOrigin.STALE_UPSTREAM
+        else:
+            origin = StalenessOrigin.NONE
+
+        return EvidenceFreshnessMeta(
+            source_name=source_name,
+            record_id=record_id,
+            as_of=record_as_of,
+            ttl_hours=ttl_hours,
+            age_hours=record_age_hours,
+            is_stale=record_stale or upstream_stale,
+            upstream_sources=upstream_sources,
+            oldest_upstream_as_of=oldest_upstream_as_of,
+            effective_as_of=effective_as_of,
+            effective_age_hours=effective_age_hours,
+            staleness_origin=origin,
+        )

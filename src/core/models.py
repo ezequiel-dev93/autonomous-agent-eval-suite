@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AgentStopReason(str, Enum):
@@ -42,6 +42,32 @@ class StalenessOrigin(str, Enum):
     NONE = "NONE"                      # Evidencia vigente en registro y en toda su cadena upstream
     DIRECT_RECORD = "DIRECT_RECORD"    # El propio registro excede su TTL
     STALE_UPSTREAM = "STALE_UPSTREAM"  # Falso verde: registro fresco por su propio as_of, pero oldest_upstream_as_of excede TTL
+
+
+class ExecutionConfig(BaseModel):
+    """Parameter Object inmutable para configurar una ejecución sin mutar estado de los adaptadores."""
+
+    model_config = ConfigDict(frozen=True)
+
+    evidence_mode: Optional[EvidenceMode] = Field(
+        default=None,
+        description="Modo explícito de frescura de evidencia (FRESH, STALE_DIRECT o STALE_UPSTREAM)",
+    )
+    simulate_stale_data: bool = Field(
+        default=False,
+        description="Atajo retrocompatible para inyectar STALE_DIRECT cuando evidence_mode es None",
+    )
+    staleness_policy_enabled: Optional[bool] = Field(
+        default=None,
+        description="Override inmutable de política anti-obsolescencia para esta ejecución",
+    )
+
+    def resolved_evidence_mode(self) -> Optional[EvidenceMode]:
+        if self.evidence_mode is not None:
+            return self.evidence_mode
+        if self.simulate_stale_data:
+            return EvidenceMode.STALE_DIRECT
+        return None
 
 
 class ToolSpec(BaseModel):

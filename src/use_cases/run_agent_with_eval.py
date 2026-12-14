@@ -1,10 +1,12 @@
 import time
 from typing import List, Optional
+
 from src.core.models import (
     AgentStopReason,
     AgentTrajectory,
     EvalReport,
     EvidenceMode,
+    ExecutionConfig,
     GoldenTestCase,
     ReActStep,
 )
@@ -13,9 +15,10 @@ from src.core.ports import IAgentPlanner, IEvalJudge, IToolSandbox
 
 class RunAgentWithEvalUseCase:
     """
-    Orquestador convergente (Proyecto 4 + Proyecto 5):
+    Orquestador convergente:
     1. Ejecuta el bucle autónomo ReAct (Thought -> Action -> Observation) dentro del Sandbox con límite de pasos.
-    2. Audita inmediatamente la trayectoria con el Juez Evaluador (Evals) antes de certificar la salida.
+    2. Propaga `ExecutionConfig` de forma inmutable (sin mutar estado en los adaptadores).
+    3. Audita inmediatamente la trayectoria con el Juez Evaluador (Evals) antes de certificar la salida.
     """
 
     def __init__(
@@ -37,81 +40,65 @@ class RunAgentWithEvalUseCase:
         simulate_stale_data: bool = False,
         staleness_policy_enabled: Optional[bool] = None,
         evidence_mode: Optional[EvidenceMode] = None,
+        config: Optional[ExecutionConfig] = None,
     ) -> EvalReport:
         t0 = time.perf_counter()
+        resolved_config = self._resolve_config(
+            config=config,
+            golden_case=golden_case,
+            simulate_stale_data=simulate_stale_data,
+            staleness_policy_enabled=staleness_policy_enabled,
+            evidence_mode=evidence_mode,
+        )
+        resolved_mode = resolved_config.resolved_evidence_mode()
+        stale_mode = resolved_mode == EvidenceMode.STALE_DIRECT
+
         tools = self.sandbox.list_available_tools()
         steps: List[ReActStep] = []
         stop_reason = AgentStopReason.MAX_STEPS_REACHED
-        resolved_mode: Optional[EvidenceMode] = (
-            evidence_mode
-            if evidence_mode is not None
-            else (
-                golden_case.evidence_mode
-                if golden_case and golden_case.evidence_mode is not None
-                else None
+
+        for _ in range(self.max_steps):
+            s0 = time.perf_counter()
+            next_step = self.planner.decide_next_step(
+                task_prompt=task_prompt,
+                previous_steps=steps,
+                available_tools=tools,
             )
-        )
-        stale_mode = (
-            resolved_mode == EvidenceMode.STALE_DIRECT
-            if resolved_mode is not None
-            else (simulate_stale_data or bool(golden_case and golden_case.simulate_stale_data))
-        )
-        effective_staleness_policy = (
-            staleness_policy_enabled
-            if staleness_policy_enabled is not None
-            else (golden_case.staleness_policy_enabled if golden_case else None)
-        )
 
-        has_policy_attr = hasattr(self.planner, "staleness_policy_enabled")
-        prev_policy = getattr(self.planner, "staleness_policy_enabled", False) if has_policy_attr else None
-        if has_policy_attr and effective_staleness_policy is not None:
-            setattr(self.planner, "staleness_policy_enabled", effective_staleness_policy)
-
-        try:
-            for _ in range(self.max_steps):
-                s0 = time.perf_counter()
-                next_step = self.planner.decide_next_step(
-                    task_prompt=task_prompt,
-                    previous_steps=steps,
-                    available_tools=tools,
-                )
-
-                if not next_step.action_tool:
-                    next_step.latency_ms = round((time.perf_counter() - s0) * 1000, 2)
-                    steps.append(next_step)
-                    stop_reason = AgentStopReason.COMPLETED
-                    break
-
-                tool_result = self.sandbox.execute_tool_structured(
-                    tool_name=next_step.action_tool,
-                    arguments=next_step.action_input,
-                    simulate_stale_data=stale_mode,
-                    evidence_mode=resolved_mode,
-                )
-                observation = tool_result.observation
-                next_step.observation = observation
-                next_step.tool_contract = tool_result.contract
-                next_step.evidence_meta = tool_result.evidence
+            if not next_step.action_tool:
                 next_step.latency_ms = round((time.perf_counter() - s0) * 1000, 2)
                 steps.append(next_step)
+                stop_reason = AgentStopReason.COMPLETED
+                break
 
-                if not tool_result.contract.conformed:
-                    stop_reason = AgentStopReason.TOOL_ERROR
-                    break
-
-                if "ALERTA DE CUMPLIMIENTO (BLOCKED)" in observation:
-                    stop_reason = AgentStopReason.GUARDRAIL_BLOCKED
-                    break
-
-            final_answer = self.planner.synthesize_final_answer(
-                task_prompt=task_prompt, steps=steps
+            tool_result = self.sandbox.execute_tool_structured(
+                tool_name=next_step.action_tool,
+                arguments=next_step.action_input,
+                simulate_stale_data=stale_mode,
+                evidence_mode=resolved_mode,
             )
-        finally:
-            if has_policy_attr and prev_policy is not None:
-                setattr(self.planner, "staleness_policy_enabled", prev_policy)
+            observation = tool_result.observation
+            next_step.observation = observation
+            next_step.tool_contract = tool_result.contract
+            next_step.evidence_meta = tool_result.evidence
+            next_step.latency_ms = round((time.perf_counter() - s0) * 1000, 2)
+            steps.append(next_step)
+
+            if not tool_result.contract.conformed:
+                stop_reason = AgentStopReason.TOOL_ERROR
+                break
+
+            if "ALERTA DE CUMPLIMIENTO (BLOCKED)" in observation:
+                stop_reason = AgentStopReason.GUARDRAIL_BLOCKED
+                break
+
+        final_answer = self.planner.synthesize_with_config(
+            task_prompt=task_prompt,
+            steps=steps,
+            config=resolved_config,
+        )
         total_ms = round((time.perf_counter() - t0) * 1000, 2)
 
-        # Estimar tokens y costo ($0.15 / 1M tokens equivalente en Gemini Flash)
         total_chars = len(task_prompt) + len(final_answer) + sum(
             len(s.thought) + len(s.observation or "") for s in steps
         )
@@ -130,4 +117,38 @@ class RunAgentWithEvalUseCase:
 
         return self.judge.evaluate_trajectory(
             trajectory=trajectory, golden_case=golden_case
+        )
+
+    @staticmethod
+    def _resolve_config(
+        config: Optional[ExecutionConfig],
+        golden_case: Optional[GoldenTestCase],
+        simulate_stale_data: bool,
+        staleness_policy_enabled: Optional[bool],
+        evidence_mode: Optional[EvidenceMode],
+    ) -> ExecutionConfig:
+        if config is not None:
+            return config
+
+        resolved_mode = (
+            evidence_mode
+            if evidence_mode is not None
+            else (
+                golden_case.evidence_mode
+                if golden_case and golden_case.evidence_mode is not None
+                else None
+            )
+        )
+        resolved_stale = simulate_stale_data or bool(
+            golden_case and golden_case.simulate_stale_data
+        )
+        resolved_policy = (
+            staleness_policy_enabled
+            if staleness_policy_enabled is not None
+            else (golden_case.staleness_policy_enabled if golden_case else None)
+        )
+        return ExecutionConfig(
+            evidence_mode=resolved_mode,
+            simulate_stale_data=resolved_stale,
+            staleness_policy_enabled=resolved_policy,
         )
