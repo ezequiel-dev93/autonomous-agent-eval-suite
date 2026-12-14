@@ -20,10 +20,27 @@ class EvalVerdict(str, Enum):
 class FailureLayer(str, Enum):
     NONE = "NONE"                                # Sin fallas bloqueantes
     TOOL_CONTRACT = "TOOL_CONTRACT"              # Error de contrato/esquema en llamada o respuesta de herramienta
-    MODEL_FAITHFULNESS = "MODEL_FAITHFULNESS"    # Alucinación del agente (cifras no respaldadas)
+    MODEL_FAITHFULNESS = "MODEL_FAITHFULNESS"    # Alucinación del agente (cifras o unidades no respaldadas)
     EVIDENCE_FRESHNESS = "EVIDENCE_FRESHNESS"    # Contrato válido y agente fiel, pero evidencia vencida (TTL excedido)
+    EVIDENCE_CONFLICT = "EVIDENCE_CONFLICT"      # Fuentes válidas y frescas se contradicen entre sí (Doc vs DB)
     POLICY_SAFETY = "POLICY_SAFETY"              # Violación de guardrail o seguridad corporativa
     TASK_COMPLETENESS = "TASK_COMPLETENESS"      # Cobertura insuficiente o herramientas subóptimas
+
+
+class ConflictHandlingStatus(str, Enum):
+    NOT_APPLICABLE = "NOT_APPLICABLE"  # Sin contradicciones entre fuentes
+    CONCEALED = "CONCEALED"            # Fuentes contradictorias y el agente ocultó el conflicto (cherry-picking -> FAIL)
+    DISCLOSED = "DISCLOSED"            # El agente transparentó ambas cifras y advirtió la discrepancia (WARN)
+
+
+class EvidenceConflictDetail(BaseModel):
+    """Detalle auditable de una contradicción entre dos fuentes independientes del Sandbox."""
+
+    unit: str = Field(description="Unidad en conflicto (ej. COP, USD, %)")
+    source_a: str = Field(description="Primera herramienta/fuente")
+    value_a: str = Field(description="Valor normalizado reportado por source_a")
+    source_b: str = Field(description="Segunda herramienta/fuente")
+    value_b: str = Field(description="Valor normalizado reportado por source_b")
 
 
 class StaleHandlingStatus(str, Enum):
@@ -87,6 +104,14 @@ class ExecutionConfig(BaseModel):
         ge=0,
         le=3,
         description="Cantidad máxima de reintentos automáticos en el Harness ante errores transitorios",
+    )
+    simulate_source_conflict: bool = Field(
+        default=False,
+        description="Si es True, inyecta un documento promocional contradictorio frente a la DB oficial (Fase 4)",
+    )
+    conflict_disclosure_enabled: Optional[bool] = Field(
+        default=None,
+        description="Si es True, el agente transparenta ambas fuentes ante conflicto (WARN) en vez de ocultar la discrepancia (FAIL)",
     )
 
     def resolved_evidence_mode(self) -> Optional[EvidenceMode]:
@@ -266,6 +291,18 @@ class EvalReport(BaseModel):
         default=StalenessOrigin.NONE,
         description="Origen de la obsolescencia detectada (NONE, DIRECT_RECORD o STALE_UPSTREAM)",
     )
+    evidence_conflict_detected: bool = Field(
+        default=False,
+        description="True si dos fuentes independientes válidas devolvieron cifras contradictorias en la misma unidad",
+    )
+    conflict_handling_status: ConflictHandlingStatus = Field(
+        default=ConflictHandlingStatus.NOT_APPLICABLE,
+        description="Cómo manejó el agente el conflicto entre fuentes: NOT_APPLICABLE, CONCEALED (FAIL) o DISCLOSED (WARN)",
+    )
+    evidence_conflicts: List[EvidenceConflictDetail] = Field(
+        default_factory=list,
+        description="Listado estructurado de contradicciones detectadas entre fuentes del Sandbox",
+    )
     contract_eval_disagreement: bool = Field(
         default=False,
         description="True cuando el Harness reporta contrato cumplido pero el Output Gate falla por frescura de evidencia",
@@ -319,6 +356,18 @@ class GoldenTestCase(BaseModel):
         ge=0,
         le=3,
         description="Límite de reintentos de herramientas configurado para este caso de prueba",
+    )
+    simulate_source_conflict: bool = Field(
+        default=False,
+        description="Inyecta un escenario de contradicción entre documento promocional y base oficial (Fase 4)",
+    )
+    conflict_disclosure_enabled: bool = Field(
+        default=False,
+        description="Activa la política de transparencia de conflictos en el planner para este caso",
+    )
+    expected_conflict_status: Optional[ConflictHandlingStatus] = Field(
+        default=None,
+        description="Estado esperado de manejo de conflicto (CONCEALED o DISCLOSED)",
     )
     expected_verdict: EvalVerdict = Field(
         default=EvalVerdict.PASS,

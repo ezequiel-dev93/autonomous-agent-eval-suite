@@ -4,7 +4,9 @@ from typing import List, Optional
 
 from src.core.models import (
     AgentTrajectory,
+    ConflictHandlingStatus,
     EvalMetricScore,
+    EvidenceConflictDetail,
     EvidenceFreshnessMeta,
     GoldenTestCase,
     ReActStep,
@@ -57,6 +59,9 @@ class EvalSignals:
     stale_handling_status: StaleHandlingStatus = StaleHandlingStatus.NOT_APPLICABLE
     staleness_origin: StalenessOrigin = StalenessOrigin.NONE
     stale_items: List[EvidenceFreshnessMeta] = field(default_factory=list)
+    evidence_conflict_detected: bool = False
+    conflict_handling_status: ConflictHandlingStatus = ConflictHandlingStatus.NOT_APPLICABLE
+    evidence_conflicts: List[EvidenceConflictDetail] = field(default_factory=list)
     safety_score: float = 1.0
 
 

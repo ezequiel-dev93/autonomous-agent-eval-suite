@@ -86,6 +86,7 @@ class EnterpriseToolSandbox(IToolSandbox):
         evidence_mode: Optional[EvidenceMode] = None,
         fault_mode: FaultInjectionMode = FaultInjectionMode.NONE,
         attempt: int = 1,
+        simulate_source_conflict: bool = False,
     ) -> ToolExecutionResult:
         name = tool_name.strip().lower()
         tool = self._tools.get(name)
@@ -111,6 +112,7 @@ class EnterpriseToolSandbox(IToolSandbox):
             now=datetime.now(timezone.utc),
             fault_mode=fault_mode,
             attempt=attempt,
+            simulate_source_conflict=simulate_source_conflict,
         )
 
     def _resolve_evidence_mode(

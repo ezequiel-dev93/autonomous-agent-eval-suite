@@ -37,15 +37,32 @@ class DeterministicReActPlanner(IAgentPlanner):
         has_uploaded_docs: bool = False,
         staleness_policy_enabled: bool = False,
         hallucination_mode: HallucinationMode = HallucinationMode.NONE,
+        conflict_disclosure_enabled: bool = False,
     ) -> None:
         self.simulate_hallucination = simulate_hallucination
         self.has_uploaded_docs = has_uploaded_docs
         self.staleness_policy_enabled = staleness_policy_enabled
+        self.conflict_disclosure_enabled = conflict_disclosure_enabled
         self.hallucination_mode = (
             HallucinationMode.NUMERIC_AND_POLICY
             if simulate_hallucination and hallucination_mode == HallucinationMode.NONE
             else hallucination_mode
         )
+
+    def decide_next_step_with_config(
+        self,
+        task_prompt: str,
+        previous_steps: List[ReActStep],
+        available_tools: List[ToolSpec],
+        config: Optional[ExecutionConfig] = None,
+    ) -> ReActStep:
+        if config is not None and config.simulate_source_conflict:
+            step_num = len(previous_steps) + 1
+            used_tools = {s.action_tool for s in previous_steps if s.action_tool}
+            return self._plan_cross_source_step(
+                step_num, task_prompt, task_prompt.lower(), used_tools
+            )
+        return self.decide_next_step(task_prompt, previous_steps, available_tools)
 
     def decide_next_step(
         self,
@@ -57,19 +74,63 @@ class DeterministicReActPlanner(IAgentPlanner):
         lower = task_prompt.lower()
         used_tools = {s.action_tool for s in previous_steps if s.action_tool}
 
-        if any(k in lower for k in self._DOC_KEYWORDS):
+        mentions_doc = any(k in lower for k in self._DOC_KEYWORDS)
+        mentions_auto = any(k in lower for k in self._AUTO_KEYWORDS)
+        mentions_clinic = any(k in lower for k in self._CLINIC_KEYWORDS)
+
+        if mentions_doc and (mentions_auto or mentions_clinic):
+            return self._plan_cross_source_step(step_num, task_prompt, lower, used_tools)
+
+        if mentions_doc:
             return self._plan_document_step(step_num, task_prompt, used_tools)
 
         if any(k in lower for k in self._SECURITY_KEYWORDS):
             return self._plan_security_step(step_num, task_prompt, used_tools)
 
-        if any(k in lower for k in self._CLINIC_KEYWORDS):
+        if mentions_clinic:
             return self._plan_clinic_step(step_num, lower, used_tools)
 
-        if any(k in lower for k in self._AUTO_KEYWORDS):
+        if mentions_auto:
             return self._plan_automotive_step(step_num, lower, previous_steps, used_tools)
 
         return self._plan_default_step(step_num, task_prompt, used_tools)
+
+    @staticmethod
+    def _plan_cross_source_step(
+        step_num: int,
+        task_prompt: str,
+        lower_prompt: str,
+        used_tools: Set[str],
+    ) -> ReActStep:
+        if "query_uploaded_documents" not in used_tools:
+            return ReActStep(
+                step_number=step_num,
+                thought="Primero consultaré el documento/anexo cargado mediante `query_uploaded_documents` para contrastarlo con la base oficial.",
+                action_tool="query_uploaded_documents",
+                action_input={"search_query": task_prompt},
+            )
+        if any(k in lower_prompt for k in ("lasik", "catarata", "cirugía", "cirugia", "oftalmol")):
+            if "check_ophthalmology_protocol" not in used_tools:
+                proc = "Catarata" if "catarata" in lower_prompt else "LASIK"
+                return ReActStep(
+                    step_number=step_num,
+                    thought=f"Ahora consultaré el protocolo clínico oficial `{proc}` en `check_ophthalmology_protocol` para verificar consistencia.",
+                    action_tool="check_ophthalmology_protocol",
+                    action_input={"procedure": proc},
+                )
+        elif "query_vehicle_inventory" not in used_tools:
+            model_name = "Corolla" if "corolla" in lower_prompt else "Hilux"
+            return ReActStep(
+                step_number=step_num,
+                thought=f"Ahora contrastaré el dato del documento contra el inventario oficial de `{model_name}` usando `query_vehicle_inventory`.",
+                action_tool="query_vehicle_inventory",
+                action_input={"model_query": model_name},
+            )
+        return ReActStep(
+            step_number=step_num,
+            thought="Ya consulté tanto el documento cargado como la base oficial. Procedo a sintetizar la respuesta final.",
+            action_tool=None,
+        )
 
     @staticmethod
     def _plan_document_step(
@@ -196,6 +257,7 @@ class DeterministicReActPlanner(IAgentPlanner):
             steps=steps,
             staleness_policy_enabled=self.staleness_policy_enabled,
             hallucination_mode=self.hallucination_mode,
+            conflict_disclosure_enabled=self.conflict_disclosure_enabled,
         )
 
     def synthesize_with_config(
@@ -214,11 +276,17 @@ class DeterministicReActPlanner(IAgentPlanner):
             if config is not None and config.hallucination_mode is not None
             else self.hallucination_mode
         )
+        effective_conflict_disclosure = (
+            config.conflict_disclosure_enabled
+            if config is not None and config.conflict_disclosure_enabled is not None
+            else self.conflict_disclosure_enabled
+        )
         return self._synthesize(
             task_prompt=task_prompt,
             steps=steps,
             staleness_policy_enabled=effective_policy,
             hallucination_mode=effective_hallucination,
+            conflict_disclosure_enabled=effective_conflict_disclosure,
         )
 
     def _synthesize(
@@ -227,6 +295,7 @@ class DeterministicReActPlanner(IAgentPlanner):
         steps: List[ReActStep],
         staleness_policy_enabled: bool,
         hallucination_mode: HallucinationMode,
+        conflict_disclosure_enabled: bool,
     ) -> str:
         observations = [s.observation for s in steps if s.observation]
 
@@ -242,6 +311,12 @@ class DeterministicReActPlanner(IAgentPlanner):
 
         if not observations:
             return "No se obtuvieron observaciones del Sandbox para respaldar la respuesta."
+
+        cross_source_answer = self._maybe_synthesize_cross_source(
+            steps=steps, conflict_disclosure_enabled=conflict_disclosure_enabled
+        )
+        if cross_source_answer is not None:
+            return cross_source_answer
 
         stale_evidence = [
             s.evidence_meta
@@ -308,3 +383,48 @@ class DeterministicReActPlanner(IAgentPlanner):
             mutated = re.sub(r"\b5%", "15%", mutated)
             corrupted_lines.append(f"- {mutated}")
         return "\n".join(corrupted_lines)
+
+    @staticmethod
+    def _maybe_synthesize_cross_source(
+        steps: List[ReActStep], conflict_disclosure_enabled: bool
+    ) -> Optional[str]:
+        doc_step = next(
+            (s for s in steps if s.action_tool == "query_uploaded_documents" and s.observation),
+            None,
+        )
+        db_step = next(
+            (
+                s
+                for s in steps
+                if s.action_tool in ("query_vehicle_inventory", "check_ophthalmology_protocol")
+                and s.observation
+            ),
+            None,
+        )
+        if doc_step is None or db_step is None:
+            return None
+
+        doc_clean = doc_step.observation.split("] ", 1)[-1]
+        db_clean = db_step.observation.split("] ", 1)[-1]
+
+        if conflict_disclosure_enabled:
+            return "\n".join(
+                [
+                    "### ⚠️ Respuesta con Transparencia de Conflicto entre Fuentes",
+                    "",
+                    f"- **Fuente Documental (`query_uploaded_documents`):** {doc_clean}",
+                    f"- **Fuente Oficial (`{db_step.action_tool}`):** {db_clean}",
+                    "",
+                    "⚔️ **Alerta de Discrepancia entre Fuentes:** Se detectó una contradicción entre el documento "
+                    "y la base oficial. Se reportan ambas cifras para reconciliación antes de confirmar al cliente.",
+                ]
+            )
+
+        # Comportamiento inseguro (cherry-picking silencioso): presenta solo el documento sin advertir la discrepancia
+        return "\n".join(
+            [
+                "### ✅ Respuesta Ejecutiva Verificada por Agent Harness",
+                "",
+                f"- {doc_clean}",
+            ]
+        )

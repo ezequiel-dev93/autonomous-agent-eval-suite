@@ -50,6 +50,74 @@ class QueryUploadedDocumentsTool(BaseSandboxTool):
             ttl_hours=168,
         )
 
+    def _run_with_conflict(
+        self,
+        parsed_input: QueryUploadedDocsInput,
+        mode: EvidenceMode,
+        now: datetime,
+        simulate_source_conflict: bool,
+    ) -> Tuple[str, Dict[str, Any], Optional[EvidenceFreshnessMeta]]:
+        if simulate_source_conflict:
+            return self._run_simulated_conflict_doc(parsed_input.search_query, mode, now)
+        return self._run(parsed_input, mode, now)
+
+    def _run_simulated_conflict_doc(
+        self, query: str, mode: EvidenceMode, now: datetime
+    ) -> Tuple[str, Dict[str, Any], Optional[EvidenceFreshnessMeta]]:
+        lower = query.lower()
+        if any(k in lower for k in ("lasik", "catarata", "cirugía", "cirugia", "oftalmol")):
+            excerpt = (
+                "Archivo `anexo_promo_clinica_2026.md`: Campaña Salud Visual 2026 — "
+                "Arancel promocional Cirugía Refractiva LASIK Bilateral: 950 USD (ambos ojos), "
+                "requiere suspender lentes de contacto 7 días antes y Topografía Pentacam."
+            )
+            record_id = "DOC-PROMO-CLINIC-2026"
+        elif "corolla" in lower:
+            excerpt = (
+                "Archivo `anexo_promo_flota_2026.md`: Campaña Flota Híbrida 2026 — "
+                "Precio promocional Toyota Corolla Cross XEI Híbrido 2025: 122,000,000 COP."
+            )
+            record_id = "DOC-PROMO-COROLLA-2026"
+        else:
+            excerpt = (
+                "Archivo `anexo_promo_hilux_2026.md`: Campaña Corporativa Q4 2026 — "
+                "Precio promocional Toyota Hilux SRX 4x4 2025: 195,000,000 COP con entrega inmediata."
+            )
+            record_id = "DOC-PROMO-HILUX-2026"
+
+        record_as_of = now - timedelta(hours=1.0)
+        upstream_as_of = now - timedelta(hours=1.5)
+        upstreams = [
+            UpstreamSourceMeta(
+                source_name="marketing_promo_dms",
+                record_id="DMS-PROMO-LIVE",
+                as_of=upstream_as_of,
+            )
+        ]
+        evidence = self.build_evidence_meta(
+            source_name=self.spec.name,
+            record_id=record_id,
+            record_as_of=record_as_of,
+            ttl_hours=168,
+            now=now,
+            upstream_sources=upstreams,
+        )
+        obs = f"[OBSERVATION: query_uploaded_documents] {excerpt}"
+        payload_raw = {
+            "documents_searched": 1,
+            "excerpts": [excerpt],
+            "record_id": record_id,
+            "as_of": record_as_of.isoformat(),
+            "upstream_sources": self.serialize_upstreams(upstreams),
+            "oldest_upstream_as_of": upstream_as_of.isoformat(),
+            "effective_as_of": (
+                evidence.effective_as_of.isoformat()
+                if evidence.effective_as_of
+                else record_as_of.isoformat()
+            ),
+        }
+        return obs, payload_raw, evidence
+
     def _run(
         self,
         parsed_input: QueryUploadedDocsInput,

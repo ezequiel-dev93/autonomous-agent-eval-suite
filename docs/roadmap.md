@@ -24,7 +24,7 @@
 | **Fase 1** | Grounding de Precisión (`Valor + Unidad` y Números Cortos) | Cierra alucinaciones sutiles de moneda, porcentaje y plazos | `[x] Completado` |
 | **Fase 2** | CI/CD Real en GitHub Actions + Comparador `Baseline vs Candidate` | Automatiza Quality Gate en PRs y detecta regresiones visuales | `[x] Completado` |
 | **Fase 3** | Fault Injection & Resiliencia del Harness (`Schema Drift` & `Retries`) | Prueba recuperación ante timeouts y contratos rotos en producción | `[x] Completado` |
-| **Fase 4** | Detector de Contradicción entre Fuentes (`Evidence Conflict Gate`) | Evita *cherry-picking* silencioso cuando 2 fuentes discrepan | `[ ] Pendiente` |
+| **Fase 4** | Detector de Contradicción entre Fuentes (`Evidence Conflict Gate`) | Evita *cherry-picking* silencioso cuando 2 fuentes discrepan | `[x] Completado` |
 | **Fase 5** | Eficiencia de Ejecución, Idempotencia y Guardrails FinOps | Controla llamadas duplicadas, presupuestos de costo y latencia SLA | `[ ] Pendiente` |
 
 ---
@@ -126,8 +126,8 @@ Detectar un segundo tipo de **desacuerdo útil** de alta complejidad: cuando dos
   - Agregar escenario demo y caso `EVAL-CONFLICT-01` en el Golden Dataset.
 
 ### Criterios de Aceptación
-- [ ] Contradicción entre documento subido (`195,000,000 COP`) e inventario (`210,000,000 COP`) detectada aunque ambos sean frescos y el contrato sea `CONFORMED`.
-- [ ] Diagnóstico accionable indica resolver la discrepancia entre fuentes en vez de alargar el prompt.
+- [x] Contradicción entre documento subido (`195,000,000 COP`) e inventario (`210,000,000 COP`) detectada aunque ambos sean frescos y el contrato sea `CONFORMED`.
+- [x] Diagnóstico accionable indica resolver la discrepancia entre fuentes (y diferencia `CONCEALED → FAIL` vs `DISCLOSED → WARN`) en vez de alargar el prompt.
 
 ---
 

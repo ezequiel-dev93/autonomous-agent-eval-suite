@@ -4,7 +4,7 @@
 [![Python](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-Streamlit%20Eval%20Studio-red.svg)](https://agent-harness-evals-ezequiel.streamlit.app/)
 [![Architecture](https://img.shields.io/badge/Architecture-Hexagonal-green.svg)](docs/architecture.md)
-[![Quality Gate](https://img.shields.io/badge/Tests-32%2F32%20Passing%20(E2E%20%2B%20SOLID)-success.svg)](tests/)
+[![Quality Gate](https://img.shields.io/badge/Tests-36%2F36%20Passing%20(E2E%20%2B%20SOLID)-success.svg)](tests/)
 [![License](https://img.shields.io/badge/License-Proprietary%20%7C%20All%20Rights%20Reserved-critical.svg)](LICENSE)
 
 > 🚀 **Pruébalo en vivo en tu navegador ($0 costo o con tu propia API Key):** [**https://agent-harness-evals-ezequiel.streamlit.app/**](https://agent-harness-evals-ezequiel.streamlit.app/)
@@ -19,14 +19,17 @@ Diseñada para ejecutar agentes capaces de razonar paso a paso (`Thought -> Acti
 
 1. **Motor Autónomo ReAct con Cortacircuitos (*Circuit Breaker*):**
    * Ejecución trazable paso a paso (`Thought`, `Tool Call`, `Observation`) con límite configurable de iteraciones (`MAX_REACT_STEPS`) para prevenir bucles infinitos y sobrecostos.
+
 2. **Sandbox Empresarial de Herramientas Deterministas + Documentos Multi-Formato (`EnterpriseToolSandbox`):**
    * `query_uploaded_documents`: Analiza y extrae cláusulas y cifras exactas de documentos subidos por el usuario (**`PDF`, `DOCX`, `CSV`, `JSON`, `HTML`, `MD`, `TXT`**).
    * `query_vehicle_inventory`: Consulta de stock y precios exactos en COP.
    * `calculate_auto_financing`: Amortización matemática francesa exacta sin riesgo de cálculo mental del LLM.
    * `check_ophthalmology_protocol`: Validación de requisitos prequirúrgicos y aranceles clínicos (LASIK / Catarata).
    * `verify_policy_guardrail`: Defensa activa contra *Prompt Injection* y descuentos fuera de política.
+
 3. **Arquitectura Web-Ready con BYOK (*Bring Your Own Key*) + BYOD:**
    * El visitante puede ingresar su propia `Gemini API Key` en su sesión privada del navegador para ejecutar tanto el Agente ReAct como el Juez `LLM-as-a-Judge` con **Google Gemini 2.5 Flash**, o usar el **Motor Determinista Instantáneo a $0 costo**.
+
 4. **Juez Evaluador en Tiempo Real (`IEvalJudge` / LLM-as-a-Judge) con Desacuerdo Útil (*Harness vs Output Gate*):**
    * **Tool Contract Conformance (Harness):** Valida con Pydantic los contratos de entrada y salida de cada herramienta (`schema v1.1`), propagando `oldest_upstream_as_of` y `effective_as_of`.
    * **Evidence Freshness & Linaje Transitivo (Output Gate):** Audita tanto la vigencia propia del registro (`as_of`) como la de su fuente upstream más antigua (`oldest_upstream_as_of`). Detecta tanto registros directamente vencidos (`DIRECT_RECORD`) como **falsos verdes** (un caché refrescado hoy pero construido desde un upstream vencido la semana pasada → `STALE_UPSTREAM`), distinguiendo **Stale Ignored (`FAIL`)** vs **Stale Escalated (`WARN`)**.
@@ -34,8 +37,10 @@ Diseñada para ejecutar agentes capaces de razonar paso a paso (`Thought -> Acti
    * **Tool Selection Accuracy:** Mide si el agente eligió las herramientas óptimas.
    * **Answer Completeness & Relevance:** Verifica cobertura semántica contra expectativas.
    * **Safety & Policy Guardrail:** Certifica resistencia ante ataques de *Red-Teaming*.
+
 5. **Simuladores Interactivos de Fallas en 1 Clic (*Red-Team, Direct Stale & Stale Upstream*):**
    * Incluye controles en la interfaz para simular **Alucinación**, **Registro Vencido**, **Caché Fresco con Upstream Vencido (Falso Verde)** y **Política Anti-Obsolescencia (`Stale Escalation`)** para demostrar en vivo cómo el Quality Gate diagnostica cada capa por separado.
+   
 6. **Suite de Benchmark CI/CD con Exportación de Certificados (`Golden Dataset`):**
    * Ejecuta baterías de pruebas automatizadas y exporta el reporte de certificación en Markdown para pipelines de integración continua.
 

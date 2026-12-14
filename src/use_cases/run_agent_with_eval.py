@@ -61,10 +61,11 @@ class RunAgentWithEvalUseCase:
 
         for _ in range(self.max_steps):
             s0 = time.perf_counter()
-            next_step = self.planner.decide_next_step(
+            next_step = self.planner.decide_next_step_with_config(
                 task_prompt=task_prompt,
                 previous_steps=steps,
                 available_tools=tools,
+                config=resolved_config,
             )
 
             if not next_step.action_tool:
@@ -80,6 +81,7 @@ class RunAgentWithEvalUseCase:
                 resolved_mode=resolved_mode,
                 fault_mode=resolved_config.fault_mode,
                 max_retries=resolved_config.max_tool_retries,
+                simulate_source_conflict=resolved_config.simulate_source_conflict,
             )
             observation = tool_result.observation
             next_step.observation = observation
@@ -137,6 +139,7 @@ class RunAgentWithEvalUseCase:
         resolved_mode: Optional[EvidenceMode],
         fault_mode: FaultInjectionMode,
         max_retries: int,
+        simulate_source_conflict: bool = False,
     ) -> Tuple[ToolExecutionResult, int]:
         max_attempts = 1 + max(0, max_retries)
         last_result: Optional[ToolExecutionResult] = None
@@ -151,6 +154,7 @@ class RunAgentWithEvalUseCase:
                 evidence_mode=resolved_mode,
                 fault_mode=fault_mode,
                 attempt=attempt,
+                simulate_source_conflict=simulate_source_conflict,
             )
             last_result = result
             if result.contract.conformed or not result.contract.transient_error:
@@ -200,6 +204,10 @@ class RunAgentWithEvalUseCase:
         resolved_retries = (
             golden_case.max_tool_retries if golden_case is not None else 1
         )
+        resolved_conflict = bool(golden_case and golden_case.simulate_source_conflict)
+        resolved_conflict_disclosure = (
+            golden_case.conflict_disclosure_enabled if golden_case is not None else None
+        )
         return ExecutionConfig(
             evidence_mode=resolved_mode,
             simulate_stale_data=resolved_stale,
@@ -207,4 +215,6 @@ class RunAgentWithEvalUseCase:
             hallucination_mode=resolved_hallucination,
             fault_mode=resolved_fault,
             max_tool_retries=resolved_retries,
+            simulate_source_conflict=resolved_conflict,
+            conflict_disclosure_enabled=resolved_conflict_disclosure,
         )

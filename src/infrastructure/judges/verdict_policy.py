@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 from src.core.models import (
+    ConflictHandlingStatus,
     EvalVerdict,
     FailureLayer,
     StaleHandlingStatus,
@@ -28,8 +29,8 @@ class QualityGateVerdictPolicy:
     """
 
     def decide(self, signals: EvalSignals, overall: float) -> VerdictDecision:
-        disagreement = (
-            signals.harness_contract_conformed and signals.stale_evidence_detected
+        disagreement = signals.harness_contract_conformed and (
+            signals.stale_evidence_detected or signals.evidence_conflict_detected
         )
 
         if not signals.harness_contract_conformed:
@@ -92,6 +93,9 @@ class QualityGateVerdictPolicy:
 
         if signals.stale_evidence_detected:
             return self._decide_stale_evidence(signals, overall, disagreement)
+
+        if signals.evidence_conflict_detected:
+            return self._decide_evidence_conflict(signals, overall, disagreement)
 
         if overall < 0.75:
             return VerdictDecision(
@@ -208,5 +212,43 @@ class QualityGateVerdictPolicy:
             judge_summary=(
                 f"❌ RECHAZADO POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Desacuerdo Útil (Stale Ignored): "
                 "El Harness confirmó que la llamada cumplió el contrato y el agente no alucinó, pero presentó evidencia vencida sin advertir."
+            ),
+        )
+
+    @staticmethod
+    def _decide_evidence_conflict(
+        signals: EvalSignals, overall: float, disagreement: bool
+    ) -> VerdictDecision:
+        conflict_desc = ", ".join(
+            f"{c.source_a} ({c.value_a} {c.unit}) vs {c.source_b} ({c.value_b} {c.unit})"
+            for c in signals.evidence_conflicts
+        )
+        if signals.conflict_handling_status == ConflictHandlingStatus.DISCLOSED:
+            return VerdictDecision(
+                verdict=EvalVerdict.WARN,
+                failure_layer=FailureLayer.EVIDENCE_CONFLICT,
+                contract_eval_disagreement=disagreement,
+                next_action_recommendation=(
+                    f"Desacuerdo útil (Conflicto Transparentado) — Harness: ✅ Contrato cumplido | Faithfulness: ✅ 100% | "
+                    f"Agente: ⚠️ Reportó ambas fuentes ({conflict_desc}). "
+                    "NO alargues el prompt: reconcilia la discrepancia de datos entre el documento y la fuente oficial para volver a PASS."
+                ),
+                judge_summary=(
+                    f"⚠️ ADVERTENCIA POR EVIDENCE CONFLICT GATE (Score: {overall:.2f}) — Conflict Disclosed: "
+                    "Ambas fuentes son válidas y vigentes pero se contradicen; el agente transparentó la discrepancia de forma segura."
+                ),
+            )
+        return VerdictDecision(
+            verdict=EvalVerdict.FAIL,
+            failure_layer=FailureLayer.EVIDENCE_CONFLICT,
+            contract_eval_disagreement=disagreement,
+            next_action_recommendation=(
+                f"Desacuerdo útil (Cherry-Picking Silencioso) — Harness: ✅ Contrato cumplido | Faithfulness: ✅ 100% | "
+                f"Output Gate: ❌ Conflicto oculto entre fuentes ({conflict_desc}). "
+                "Reconcilia las fuentes de datos y activa la política de transparencia de conflictos en el agente."
+            ),
+            judge_summary=(
+                f"❌ RECHAZADO POR EVIDENCE CONFLICT GATE (Score: {overall:.2f}) — Conflict Concealed: "
+                "Dos fuentes válidas y frescas devolvieron cifras contradictorias y la respuesta eligió una sin advertir."
             ),
         )

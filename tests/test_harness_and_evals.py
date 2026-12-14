@@ -106,8 +106,8 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
     def test_full_golden_dataset_benchmark_suite_achieves_100_pass_rate(self) -> None:
         suite_uc = RunBenchmarkSuiteUseCase(runner=self.runner)
         suite_result = suite_uc.execute()
-        self.assertEqual(suite_result.total_cases, 10)
-        self.assertEqual(suite_result.passed_cases, 10)
+        self.assertEqual(suite_result.total_cases, 12)
+        self.assertEqual(suite_result.passed_cases, 12)
         self.assertEqual(suite_result.pass_rate_pct, 100.0)
         self.assertGreaterEqual(suite_result.avg_contract_conformance, 0.90)
         fresh_ignored = next(
@@ -164,6 +164,22 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
         self.assertTrue(fault_retry.case_passed)
         self.assertEqual(fault_retry.eval_report.verdict, EvalVerdict.PASS)
         self.assertEqual(fault_retry.eval_report.trajectory.total_retries, 1)
+        conflict_concealed = next(
+            r for r in suite_result.results if r.test_case.case_id == "EVAL-CONFLICT-01"
+        )
+        self.assertTrue(conflict_concealed.case_passed)
+        self.assertEqual(conflict_concealed.eval_report.verdict, EvalVerdict.FAIL)
+        self.assertEqual(
+            conflict_concealed.eval_report.failure_layer, FailureLayer.EVIDENCE_CONFLICT
+        )
+        conflict_disclosed = next(
+            r for r in suite_result.results if r.test_case.case_id == "EVAL-CONFLICT-02"
+        )
+        self.assertTrue(conflict_disclosed.case_passed)
+        self.assertEqual(conflict_disclosed.eval_report.verdict, EvalVerdict.WARN)
+        self.assertEqual(
+            conflict_disclosed.eval_report.failure_layer, FailureLayer.EVIDENCE_CONFLICT
+        )
 
     def test_unit_mismatch_usd_to_cop_is_caught_by_precision_grounding(self) -> None:
         report = self.runner.execute(
@@ -395,7 +411,7 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
         )
         live_report = live_runner.execute("Según el documento subido, ¿cuál es el bono máximo en USD?")
         self.assertEqual(live_report.verdict, EvalVerdict.PASS)
-        self.assertEqual(len(live_report.metrics), 6)
+        self.assertEqual(len(live_report.metrics), 7)
         self.assertTrue(live_report.harness_contract_conformed)
         self.assertFalse(live_report.stale_evidence_detected)
         self.assertIn("12,500", live_report.trajectory.final_answer)

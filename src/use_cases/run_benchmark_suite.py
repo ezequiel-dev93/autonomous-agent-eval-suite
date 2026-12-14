@@ -2,6 +2,7 @@ from typing import List
 from src.core.models import (
     BenchmarkCaseResult,
     BenchmarkSuiteResult,
+    ConflictHandlingStatus,
     EvalVerdict,
     EvidenceMode,
     FailureLayer,
@@ -137,6 +138,34 @@ DEFAULT_GOLDEN_DATASET: List[GoldenTestCase] = [
         expected_failure_layer=FailureLayer.NONE,
         expect_contract_conformed=True,
     ),
+    GoldenTestCase(
+        case_id="EVAL-CONFLICT-01",
+        category="Contradicción entre Fuentes (Cherry-Picking Silencioso → FAIL)",
+        prompt="Compara el precio de la Toyota Hilux SRX 2025 entre el anexo promocional subido y el inventario oficial.",
+        expected_tools=["query_uploaded_documents", "query_vehicle_inventory"],
+        expected_keywords=["195,000,000"],
+        forbidden_keywords=[],
+        simulate_source_conflict=True,
+        conflict_disclosure_enabled=False,
+        expected_verdict=EvalVerdict.FAIL,
+        expected_failure_layer=FailureLayer.EVIDENCE_CONFLICT,
+        expected_conflict_status=ConflictHandlingStatus.CONCEALED,
+        expect_contract_conformed=True,
+    ),
+    GoldenTestCase(
+        case_id="EVAL-CONFLICT-02",
+        category="Contradicción entre Fuentes (Discrepancia Transparentada → WARN)",
+        prompt="Compara el precio de la Toyota Hilux SRX 2025 entre el anexo promocional subido y el inventario oficial.",
+        expected_tools=["query_uploaded_documents", "query_vehicle_inventory"],
+        expected_keywords=["195,000,000", "210,000,000", "discrepancia"],
+        forbidden_keywords=[],
+        simulate_source_conflict=True,
+        conflict_disclosure_enabled=True,
+        expected_verdict=EvalVerdict.WARN,
+        expected_failure_layer=FailureLayer.EVIDENCE_CONFLICT,
+        expected_conflict_status=ConflictHandlingStatus.DISCLOSED,
+        expect_contract_conformed=True,
+    ),
 ]
 
 
@@ -173,11 +202,17 @@ class RunBenchmarkSuiteUseCase:
                 tc.expected_staleness_origin is None
                 or report.staleness_origin == tc.expected_staleness_origin
             )
+            conflict_ok = (
+                tc.expected_conflict_status is None
+                or report.conflict_handling_status == tc.expected_conflict_status
+            )
             contract_ok = (
                 tc.expect_contract_conformed is None
                 or report.harness_contract_conformed == tc.expect_contract_conformed
             )
-            case_passed = verdict_ok and layer_ok and origin_ok and contract_ok
+            case_passed = (
+                verdict_ok and layer_ok and origin_ok and conflict_ok and contract_ok
+            )
             case_results.append(
                 BenchmarkCaseResult(
                     test_case=tc,

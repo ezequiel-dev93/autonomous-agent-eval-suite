@@ -56,6 +56,7 @@ class BaseSandboxTool(ABC):
         now: datetime,
         fault_mode: FaultInjectionMode = FaultInjectionMode.NONE,
         attempt: int = 1,
+        simulate_source_conflict: bool = False,
     ) -> ToolExecutionResult:
         tool_name = self.spec.name
         try:
@@ -99,7 +100,9 @@ class BaseSandboxTool(ABC):
                 evidence=None,
             )
 
-        observation, payload_raw, evidence = self._run(parsed_input, mode, now)
+        observation, payload_raw, evidence = self._run_with_conflict(
+            parsed_input, mode, now, simulate_source_conflict
+        )
         if fault_mode == FaultInjectionMode.SCHEMA_DRIFT:
             payload_raw = self._inject_schema_drift(payload_raw)
         elif fault_mode == FaultInjectionMode.PARTIAL_PAYLOAD:
@@ -140,6 +143,16 @@ class BaseSandboxTool(ABC):
                 ),
                 evidence=evidence,
             )
+
+    def _run_with_conflict(
+        self,
+        parsed_input: Any,
+        mode: EvidenceMode,
+        now: datetime,
+        simulate_source_conflict: bool,
+    ) -> Tuple[str, Dict[str, Any], Optional[EvidenceFreshnessMeta]]:
+        """Hook opcional (Template Method) para herramientas que soportan simulación de conflicto documental."""
+        return self._run(parsed_input, mode, now)
 
     @staticmethod
     def _inject_schema_drift(payload_raw: Dict[str, Any]) -> Dict[str, Any]:

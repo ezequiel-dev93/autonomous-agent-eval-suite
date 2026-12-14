@@ -115,9 +115,32 @@ def main() -> None:
         f"Retries: {retry_rep.trajectory.total_retries} | Output Gate: [{retry_rep.verdict.value}] ({retry_rep.failure_layer.value})"
     )
 
-    # 6. Suite Completa CI/CD (Golden Dataset)
+    # 6. Prueba de Contradicción entre Fuentes (Fase 4: Doc vs DB — Concealed vs Disclosed)
     print("\n" + "-" * 78)
-    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (10 CASOS DEL GOLDEN DATASET)...")
+    print("⚔️ PRUEBA DE CONTRADICCIÓN DOC VS DB: CONCEALED (FAIL) VS DISCLOSED (WARN)")
+    conflict_prompt = "Compara el precio de la Toyota Hilux SRX 2025 entre el anexo promocional subido y el inventario oficial."
+    conf_fail = runner.execute(
+        conflict_prompt,
+        config=ExecutionConfig(simulate_source_conflict=True, conflict_disclosure_enabled=False),
+    )
+    print(
+        f"   [Conflict Concealed] Harness: {conf_fail.harness_contract_conformed} | "
+        f"0% Hallucination: {not conf_fail.hallucination_detected} | "
+        f"Output Gate: [{conf_fail.verdict.value}] ({conf_fail.conflict_handling_status.value})"
+    )
+    conf_warn = runner.execute(
+        conflict_prompt,
+        config=ExecutionConfig(simulate_source_conflict=True, conflict_disclosure_enabled=True),
+    )
+    print(
+        f"   [Conflict Disclosed] Harness: {conf_warn.harness_contract_conformed} | "
+        f"0% Hallucination: {not conf_warn.hallucination_detected} | "
+        f"Output Gate: [{conf_warn.verdict.value}] ({conf_warn.conflict_handling_status.value})"
+    )
+
+    # 7. Suite Completa CI/CD (Golden Dataset)
+    print("\n" + "-" * 78)
+    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (12 CASOS DEL GOLDEN DATASET)...")
     suite_uc = RunBenchmarkSuiteUseCase(runner=runner)
     suite = suite_uc.execute()
     print(

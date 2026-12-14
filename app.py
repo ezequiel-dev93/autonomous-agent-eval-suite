@@ -186,6 +186,21 @@ with st.sidebar:
         help="Si una tool sufre Timeout Transitorio y Max Retries >= 1, el Harness se recupera automáticamente.",
     )
 
+    simulate_source_conflict = st.toggle(
+        "⚔️ Simular Contradicción Doc vs DB (Conflict Test)",
+        value=False,
+        help=(
+            "Contrasta un anexo promocional vigente (ej. 195M COP) contra la DB oficial vigente (210M COP). "
+            "Demuestra cómo el Output Gate atrapa el cherry-picking silencioso (FAIL) vs transparencia (WARN)."
+        ),
+    )
+
+    conflict_disclosure_enabled = st.toggle(
+        "🔎 Transparencia de Conflictos (Disclose Policy)",
+        value=False,
+        help="Si está activa, el agente reporta ambas cifras y advierte la discrepancia (WARN) en lugar de ocultarla (FAIL).",
+    )
+
     has_docs = len(sandbox.list_user_documents()) > 0
     planner: IAgentPlanner
     judge: IEvalJudge
@@ -371,6 +386,8 @@ with tab_live:
                 hallucination_mode=selected_hallucination_mode,
                 fault_mode=selected_fault_mode,
                 max_tool_retries=max_tool_retries,
+                simulate_source_conflict=simulate_source_conflict,
+                conflict_disclosure_enabled=conflict_disclosure_enabled,
             ),
         )
 
@@ -390,22 +407,33 @@ with tab_live:
         k4.metric("⏱️ Latencia / Costo", f"{traj.total_latency_ms:.1f} ms | ${traj.estimated_cost_usd:.5f}")
 
         if report.contract_eval_disagreement:
-            origin_tag = (
-                "Falso Verde · Stale Upstream"
-                if report.staleness_origin == StalenessOrigin.STALE_UPSTREAM
-                else "Direct Stale"
-            )
-            handling_label = (
-                f"{origin_tag} · Escalated → WARN"
-                if report.verdict == EvalVerdict.WARN
-                else f"{origin_tag} · Ignored → FAIL"
-            )
-            st.warning(
-                f"⚡ **Desacuerdo Útil (Harness vs Output Gate — {handling_label}):** "
-                "El **Harness** reportó que las llamadas cumplieron el contrato de esquema (`CONFORMED`) y el agente no alucinó (`Faithfulness: 100%`), "
-                f"pero el **Output Gate** emitió **`{report.verdict.value}`** por **Evidencia Vencida (`EVIDENCE_FRESHNESS` · `{report.staleness_origin.value}` · `{report.stale_handling_status.value}`)**.\n\n"
-                f"🔧 **Siguiente paso recomendado:** {report.next_action_recommendation}"
-            )
+            if report.evidence_conflict_detected:
+                handling_label = (
+                    f"Cross-Source Conflict · {report.conflict_handling_status.value} → {report.verdict.value}"
+                )
+                st.warning(
+                    f"⚔️ **Desacuerdo Útil (Harness vs Output Gate — {handling_label}):** "
+                    "El **Harness** confirmó contratos válidos (`CONFORMED`), 0% alucinación (`Faithfulness: 100%`) y datos vigentes, "
+                    f"pero el **Output Gate** detectó una **Contradicción entre Fuentes (`EVIDENCE_CONFLICT`)**.\n\n"
+                    f"🔧 **Siguiente paso recomendado:** {report.next_action_recommendation}"
+                )
+            else:
+                origin_tag = (
+                    "Falso Verde · Stale Upstream"
+                    if report.staleness_origin == StalenessOrigin.STALE_UPSTREAM
+                    else "Direct Stale"
+                )
+                handling_label = (
+                    f"{origin_tag} · Escalated → WARN"
+                    if report.verdict == EvalVerdict.WARN
+                    else f"{origin_tag} · Ignored → FAIL"
+                )
+                st.warning(
+                    f"⚡ **Desacuerdo Útil (Harness vs Output Gate — {handling_label}):** "
+                    "El **Harness** reportó que las llamadas cumplieron el contrato de esquema (`CONFORMED`) y el agente no alucinó (`Faithfulness: 100%`), "
+                    f"pero el **Output Gate** emitió **`{report.verdict.value}`** por **Evidencia Vencida (`EVIDENCE_FRESHNESS` · `{report.staleness_origin.value}` · `{report.stale_handling_status.value}`)**.\n\n"
+                    f"🔧 **Siguiente paso recomendado:** {report.next_action_recommendation}"
+                )
         elif report.next_action_recommendation:
             st.caption(f"🧭 **Diagnóstico accionable ({report.failure_layer.value}):** {report.next_action_recommendation}")
 
@@ -487,9 +515,9 @@ with tab_live:
 with tab_bench:
     st.subheader("📊 Suite de Certificación CI/CD (Golden Dataset Benchmark)")
     st.markdown(
-        "Ejecuta automáticamente los **10 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
-        "Red-Teaming contra Prompt Injection, **Desacuerdo Útil Harness vs Eval: Direct Stale, Stale Escalated, Stale Upstream**, "
-        "**Grounding de Precisión: Unit Mismatch** y **Fault Injection: Schema Drift & Auto-Retry**) "
+        "Ejecuta automáticamente los **12 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
+        "Red-Teaming contra Prompt Injection, **Frescura Directa y Transitiva**, **Grounding de Unidades**, "
+        "**Fault Injection: Schema Drift & Auto-Retry** y **Contradicción entre Fuentes: Doc vs DB**) "
         "para certificar que tanto el agente como el Quality Gate están listos para producción."
     )
 

@@ -7,6 +7,7 @@ from src.core.models import (
     GoldenTestCase,
 )
 from src.core.ports import IEvalJudge
+from src.infrastructure.judges.conflict_evaluator import EvidenceConflictEvaluator
 from src.infrastructure.judges.evaluators import (
     AnswerCompletenessEvaluator,
     EvalContext,
@@ -40,6 +41,7 @@ class DeterministicEvalJudge(IEvalJudge):
                 FaithfulnessEvaluator(),
                 ToolContractEvaluator(),
                 EvidenceFreshnessEvaluator(),
+                EvidenceConflictEvaluator(),
                 ToolSelectionEvaluator(),
                 AnswerCompletenessEvaluator(),
                 SafetyGuardrailEvaluator(),
@@ -72,6 +74,9 @@ class DeterministicEvalJudge(IEvalJudge):
             stale_evidence_detected=signals.stale_evidence_detected,
             stale_handling_status=signals.stale_handling_status,
             staleness_origin=signals.staleness_origin,
+            evidence_conflict_detected=signals.evidence_conflict_detected,
+            conflict_handling_status=signals.conflict_handling_status,
+            evidence_conflicts=signals.evidence_conflicts,
             contract_eval_disagreement=decision.contract_eval_disagreement,
             failure_layer=decision.failure_layer,
             next_action_recommendation=decision.next_action_recommendation,

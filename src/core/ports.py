@@ -35,6 +35,7 @@ class IToolSandbox(ABC):
         evidence_mode: Optional[EvidenceMode] = None,
         fault_mode: FaultInjectionMode = FaultInjectionMode.NONE,
         attempt: int = 1,
+        simulate_source_conflict: bool = False,
     ) -> ToolExecutionResult:
         """
         Ejecuta una herramienta devolviendo observación, validación de contrato (Harness)
@@ -68,6 +69,23 @@ class IAgentPlanner(ABC):
     ) -> ReActStep:
         """Decide el siguiente pensamiento y qué herramienta invocar (o ninguno si ya tiene la respuesta)."""
         pass
+
+    def decide_next_step_with_config(
+        self,
+        task_prompt: str,
+        previous_steps: List[ReActStep],
+        available_tools: List[ToolSpec],
+        config: Optional[ExecutionConfig] = None,
+    ) -> ReActStep:
+        """
+        Punto de extensión inmutable y thread-safe para decidir el siguiente paso con `ExecutionConfig`.
+        Por defecto delega a `decide_next_step` para retrocompatibilidad.
+        """
+        return self.decide_next_step(
+            task_prompt=task_prompt,
+            previous_steps=previous_steps,
+            available_tools=available_tools,
+        )
 
     @abstractmethod
     def synthesize_final_answer(
