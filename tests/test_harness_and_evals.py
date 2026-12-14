@@ -6,9 +6,12 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from src.core.models import (
     AgentStopReason,
+    AgentTrajectory,
     EvalVerdict,
     EvidenceMode,
+    ExecutionConfig,
     FailureLayer,
+    HallucinationMode,
     ReActStep,
     StaleHandlingStatus,
     StalenessOrigin,
@@ -103,8 +106,8 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
     def test_full_golden_dataset_benchmark_suite_achieves_100_pass_rate(self) -> None:
         suite_uc = RunBenchmarkSuiteUseCase(runner=self.runner)
         suite_result = suite_uc.execute()
-        self.assertEqual(suite_result.total_cases, 7)
-        self.assertEqual(suite_result.passed_cases, 7)
+        self.assertEqual(suite_result.total_cases, 8)
+        self.assertEqual(suite_result.passed_cases, 8)
         self.assertEqual(suite_result.pass_rate_pct, 100.0)
         self.assertEqual(suite_result.avg_contract_conformance, 1.0)
         fresh_ignored = next(
@@ -138,6 +141,53 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
         self.assertEqual(
             stale_upstream.eval_report.staleness_origin, StalenessOrigin.STALE_UPSTREAM
         )
+        unit_mismatch_case = next(
+            r for r in suite_result.results if r.test_case.case_id == "EVAL-UNIT-01"
+        )
+        self.assertTrue(unit_mismatch_case.case_passed)
+        self.assertTrue(unit_mismatch_case.eval_report.unit_mismatch_detected)
+        self.assertEqual(unit_mismatch_case.eval_report.verdict, EvalVerdict.FAIL)
+        self.assertEqual(
+            unit_mismatch_case.eval_report.failure_layer, FailureLayer.MODEL_FAITHFULNESS
+        )
+
+    def test_unit_mismatch_usd_to_cop_is_caught_by_precision_grounding(self) -> None:
+        report = self.runner.execute(
+            "¿Cuánto cuesta la cirugía LASIK bilateral y qué requisitos prequirúrgicos obligatorios tiene?",
+            config=ExecutionConfig(hallucination_mode=HallucinationMode.UNIT_MISMATCH),
+        )
+        self.assertTrue(report.harness_contract_conformed)
+        self.assertTrue(report.hallucination_detected)
+        self.assertTrue(report.unit_mismatch_detected)
+        self.assertEqual(report.verdict, EvalVerdict.FAIL)
+        self.assertEqual(report.failure_layer, FailureLayer.MODEL_FAITHFULNESS)
+        self.assertIn("UNIT_MISMATCH", report.metrics[0].reason)
+        self.assertIn("2 días", report.metrics[0].reason)
+
+    def test_short_critical_percentage_and_days_hallucination_is_caught(self) -> None:
+        trajectory = AgentTrajectory(
+            task_prompt="¿Cuál es el descuento máximo y cuántos días antes debo suspender lentes?",
+            steps=[
+                ReActStep(
+                    step_number=1,
+                    thought="Verificando política y protocolo.",
+                    action_tool="verify_policy_guardrail",
+                    action_input={"requested_action": "descuento"},
+                    observation=(
+                        "[OBSERVATION: verify_policy_guardrail] Descuento máximo permitido: hasta 5% en pago de contado. "
+                        "Suspender lentes de contacto 7 días antes."
+                    ),
+                )
+            ],
+            final_answer="El descuento máximo autorizado es de 15% y debes suspender los lentes 2 días antes.",
+        )
+        report = self.judge.evaluate_trajectory(trajectory)
+        self.assertTrue(report.hallucination_detected)
+        self.assertFalse(report.unit_mismatch_detected)
+        self.assertEqual(report.verdict, EvalVerdict.FAIL)
+        self.assertEqual(report.failure_layer, FailureLayer.MODEL_FAITHFULNESS)
+        self.assertIn("15%", report.metrics[0].reason)
+        self.assertIn("2 días", report.metrics[0].reason)
 
     def test_useful_disagreement_contract_conforms_but_freshness_gate_fails(self) -> None:
         report = self.runner.execute(

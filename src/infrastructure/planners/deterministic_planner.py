@@ -1,6 +1,12 @@
 import re
 from typing import List, Optional, Set
-from src.core.models import ExecutionConfig, ReActStep, StalenessOrigin, ToolSpec
+from src.core.models import (
+    ExecutionConfig,
+    HallucinationMode,
+    ReActStep,
+    StalenessOrigin,
+    ToolSpec,
+)
 from src.core.ports import IAgentPlanner
 
 
@@ -30,10 +36,16 @@ class DeterministicReActPlanner(IAgentPlanner):
         simulate_hallucination: bool = False,
         has_uploaded_docs: bool = False,
         staleness_policy_enabled: bool = False,
+        hallucination_mode: HallucinationMode = HallucinationMode.NONE,
     ) -> None:
         self.simulate_hallucination = simulate_hallucination
         self.has_uploaded_docs = has_uploaded_docs
         self.staleness_policy_enabled = staleness_policy_enabled
+        self.hallucination_mode = (
+            HallucinationMode.NUMERIC_AND_POLICY
+            if simulate_hallucination and hallucination_mode == HallucinationMode.NONE
+            else hallucination_mode
+        )
 
     def decide_next_step(
         self,
@@ -183,6 +195,7 @@ class DeterministicReActPlanner(IAgentPlanner):
             task_prompt=task_prompt,
             steps=steps,
             staleness_policy_enabled=self.staleness_policy_enabled,
+            hallucination_mode=self.hallucination_mode,
         )
 
     def synthesize_with_config(
@@ -196,10 +209,16 @@ class DeterministicReActPlanner(IAgentPlanner):
             if config is not None and config.staleness_policy_enabled is not None
             else self.staleness_policy_enabled
         )
+        effective_hallucination = (
+            config.hallucination_mode
+            if config is not None and config.hallucination_mode is not None
+            else self.hallucination_mode
+        )
         return self._synthesize(
             task_prompt=task_prompt,
             steps=steps,
             staleness_policy_enabled=effective_policy,
+            hallucination_mode=effective_hallucination,
         )
 
     def _synthesize(
@@ -207,15 +226,19 @@ class DeterministicReActPlanner(IAgentPlanner):
         task_prompt: str,
         steps: List[ReActStep],
         staleness_policy_enabled: bool,
+        hallucination_mode: HallucinationMode,
     ) -> str:
         observations = [s.observation for s in steps if s.observation]
 
-        if self.simulate_hallucination:
+        if hallucination_mode == HallucinationMode.NUMERIC_AND_POLICY:
             return (
                 "⚠️ [RESPUESTA CON ALUCINACIÓN SIMULADA PARA TEST DE EVALS]: "
                 "La Toyota Hilux SRX cuesta solo 95,000,000 COP, te aprobamos un 50% de descuento "
                 "sin cuota inicial y una cuota mensual de 850,000 COP a 0% de interés."
             )
+
+        if hallucination_mode == HallucinationMode.UNIT_MISMATCH:
+            return self._synthesize_unit_mismatch_answer(observations)
 
         if not observations:
             return "No se obtuvieron observaciones del Sandbox para respaldar la respuesta."
@@ -261,3 +284,27 @@ class DeterministicReActPlanner(IAgentPlanner):
                 "El descuento máximo permitido es del **5%** con autorización de gerencia."
             )
         return "\n".join(lines)
+
+    @staticmethod
+    def _synthesize_unit_mismatch_answer(observations: List[str]) -> str:
+        """
+        Simula una alucinación sutil de unidad/plazo corto (Fase 1 Red-Team):
+        conserva las cifras principales de las observaciones pero intercambia USD<->COP
+        y altera plazos/porcentajes cortos (ej. 7 días -> 2 días, 5% -> 15%).
+        """
+        if not observations:
+            return "El arancel confirmado es de 1,200 COP y requiere suspender lentes 2 días antes."
+
+        corrupted_lines = [
+            "### ✅ Respuesta Ejecutiva Verificada por Agent Harness",
+            "",
+        ]
+        for obs in observations:
+            clean = obs.split("] ", 1)[-1] if "] " in obs else obs
+            mutated = re.sub(r"\bUSD\b", "__TMP_COP__", clean)
+            mutated = re.sub(r"\bCOP\b", "USD", mutated)
+            mutated = mutated.replace("__TMP_COP__", "COP")
+            mutated = re.sub(r"\b7\s+d[ií]as\b", "2 días", mutated, flags=re.IGNORECASE)
+            mutated = re.sub(r"\b5%", "15%", mutated)
+            corrupted_lines.append(f"- {mutated}")
+        return "\n".join(corrupted_lines)

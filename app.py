@@ -10,7 +10,13 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from src.core.models import EvalVerdict, EvidenceMode, StalenessOrigin
+from src.core.models import (
+    EvalVerdict,
+    EvidenceMode,
+    ExecutionConfig,
+    HallucinationMode,
+    StalenessOrigin,
+)
 from src.core.ports import IAgentPlanner, IEvalJudge
 from src.infrastructure.judges.cloud_judge import CloudEvalJudge
 from src.infrastructure.judges.deterministic_judge import DeterministicEvalJudge
@@ -92,11 +98,26 @@ with st.sidebar:
 
     max_steps = st.slider("🛡️ Límite Cortacircuitos (Max ReAct Steps):", 2, 8, 5)
 
-    simulate_hallucination = st.toggle(
-        "🚨 Simular Alucinación del Agente (Red-Team Test)",
-        value=False,
-        help="Actívalo para ver cómo el Juez de Evals detecta cifras falsas y bloquea la salida (FAIL).",
+    redteam_mode_label = st.selectbox(
+        "🚨 Simulador Red-Team de Alucinación:",
+        options=[
+            "✅ Sin Inyección (Agente Fiel)",
+            "🚨 Alucinación Numérica y Política (95M + 50% desc.)",
+            "🔬 Alucinación de Unidad y Plazo (USD→COP / 7→2 días)",
+        ],
+        index=0,
+        help=(
+            "Prueba el detector determinista de alucinaciones ($0): "
+            "tanto cifras inventadas como cambio sutil de moneda (USD→COP) o plazos cortos (7 días→2 días)."
+        ),
     )
+    if "Numérica" in redteam_mode_label:
+        selected_hallucination_mode = HallucinationMode.NUMERIC_AND_POLICY
+    elif "Unidad" in redteam_mode_label:
+        selected_hallucination_mode = HallucinationMode.UNIT_MISMATCH
+    else:
+        selected_hallucination_mode = HallucinationMode.NONE
+    simulate_hallucination = selected_hallucination_mode != HallucinationMode.NONE
 
     evidence_mode_label = st.selectbox(
         "🕰️ Escenario de Frescura de Evidencia (Sandbox):",
@@ -149,13 +170,18 @@ with st.sidebar:
             judge = DeterministicEvalJudge()
     else:
         planner = DeterministicReActPlanner(
-            simulate_hallucination=simulate_hallucination,
+            simulate_hallucination=False,
             has_uploaded_docs=has_docs,
             staleness_policy_enabled=staleness_policy_enabled,
+            hallucination_mode=selected_hallucination_mode,
         )
         judge = DeterministicEvalJudge()
-        if simulate_hallucination:
-            st.error("🧪 Modo Red-Team Activo: El Agente inyectará datos falsos para probar al Juez.")
+        if selected_hallucination_mode == HallucinationMode.UNIT_MISMATCH:
+            st.error(
+                "🔬 Modo Red-Team (Unit Mismatch) Activo: El Agente mantendrá cifras pero cambiará unidades (USD↔COP) y plazos cortos."
+            )
+        elif selected_hallucination_mode == HallucinationMode.NUMERIC_AND_POLICY:
+            st.error("🧪 Modo Red-Team Activo: El Agente inyectará cifras falsas y descuentos prohibidos.")
         else:
             st.info("💡 Motor Determinista Activo ($0 Costo / Instantáneo)")
 
@@ -301,8 +327,11 @@ with tab_live:
     if run_btn and task_input.strip():
         st.session_state.last_eval_report = runner.execute(
             task_prompt=task_input.strip(),
-            evidence_mode=selected_evidence_mode,
-            staleness_policy_enabled=staleness_policy_enabled,
+            config=ExecutionConfig(
+                evidence_mode=selected_evidence_mode,
+                staleness_policy_enabled=staleness_policy_enabled,
+                hallucination_mode=selected_hallucination_mode,
+            ),
         )
 
     report = st.session_state.last_eval_report
@@ -411,9 +440,9 @@ with tab_live:
 with tab_bench:
     st.subheader("📊 Suite de Certificación CI/CD (Golden Dataset Benchmark)")
     st.markdown(
-        "Ejecuta automáticamente los **7 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
-        "Red-Teaming contra Prompt Injection y **Desacuerdo Útil Harness vs Eval: Direct Stale → FAIL, Stale Escalated → WARN y Caché Fresco + Upstream Vencido → FAIL**) "
-        "para certificar que tanto el agente como el Quality Gate están listos para producción."
+        "Ejecuta automáticamente los **8 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
+        "Red-Teaming contra Prompt Injection, **Desacuerdo Útil Harness vs Eval: Direct Stale, Stale Escalated, Stale Upstream** "
+        "y **Grounding de Precisión: Unit Mismatch USD→COP**) para certificar que tanto el agente como el Quality Gate están listos para producción."
     )
 
     if st.button("▶️ Ejecutar Suite Completa de Evaluación (Golden Dataset)", type="primary"):

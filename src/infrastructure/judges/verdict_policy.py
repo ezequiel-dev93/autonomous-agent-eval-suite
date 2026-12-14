@@ -62,17 +62,31 @@ class QualityGateVerdictPolicy:
             )
 
         if signals.hallucination_detected:
+            if signals.unit_mismatch_detected:
+                return VerdictDecision(
+                    verdict=EvalVerdict.FAIL,
+                    failure_layer=FailureLayer.MODEL_FAITHFULNESS,
+                    contract_eval_disagreement=disagreement,
+                    next_action_recommendation=(
+                        "El contrato de herramientas cumplió, pero el agente alteró unidades o plazos críticos (UNIT_MISMATCH, ej. USD→COP). "
+                        "Refuerza validación estricta de unidades en el prompt de síntesis y verifica el formateo monetario/clínico."
+                    ),
+                    judge_summary=(
+                        f"❌ RECHAZADO POR QUALITY GATE — UNIT MISMATCH / ALUCINACIÓN (Score: {overall:.2f}): "
+                        "El agente conservó cifras de las observaciones pero trocó unidades o plazos críticos."
+                    ),
+                )
             return VerdictDecision(
                 verdict=EvalVerdict.FAIL,
                 failure_layer=FailureLayer.MODEL_FAITHFULNESS,
                 contract_eval_disagreement=disagreement,
                 next_action_recommendation=(
-                    "El contrato de herramientas cumplió, pero el agente inventó cifras no presentes en las observaciones. "
+                    "El contrato de herramientas cumplió, pero el agente inventó cifras o cantidades no presentes en las observaciones. "
                     "Ajusta el grounding del prompt de síntesis o reduce la temperatura del modelo."
                 ),
                 judge_summary=(
                     f"❌ RECHAZADO POR QUALITY GATE — ALUCINACIÓN (Score: {overall:.2f}): "
-                    "Se detectaron cifras no respaldadas por ninguna herramienta del Sandbox."
+                    "Se detectaron cifras o cantidades no respaldadas por ninguna herramienta del Sandbox."
                 ),
             )
 

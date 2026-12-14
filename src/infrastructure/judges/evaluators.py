@@ -1,4 +1,3 @@
-import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import List, Optional
@@ -12,6 +11,7 @@ from src.core.models import (
     StaleHandlingStatus,
     StalenessOrigin,
 )
+from src.infrastructure.judges.quantity_extractor import QuantityExtractor
 
 
 @dataclass(frozen=True)
@@ -51,6 +51,7 @@ class EvalSignals:
     """Señales diagnósticas recolectadas por los evaluadores para la política de veredicto."""
 
     hallucination_detected: bool = False
+    unit_mismatch_detected: bool = False
     harness_contract_conformed: bool = True
     stale_evidence_detected: bool = False
     stale_handling_status: StaleHandlingStatus = StaleHandlingStatus.NOT_APPLICABLE
@@ -68,31 +69,51 @@ class IMetricEvaluator(ABC):
 
 
 class FaithfulnessEvaluator(IMetricEvaluator):
-    """Evalúa fidelidad numérica y factual contra las observaciones reales del Sandbox."""
+    """
+    Evalúa fidelidad numérica, de unidades (`valor + unidad`) y cifras cortas críticas
+    contra las observaciones reales del Sandbox (Fase 1 — Grounding de Precisión).
+    """
 
     def evaluate(self, ctx: EvalContext, signals: EvalSignals) -> EvalMetricScore:
-        answer_numbers = set(re.findall(r"\b\d[\d,\.]*\d\b", ctx.answer_text))
-        obs_numbers = set(re.findall(r"\b\d[\d,\.]*\d\b", ctx.observations_text))
-
-        ungrounded_numbers = [
-            num for num in answer_numbers if len(num) >= 3 and num not in obs_numbers
-        ]
-        hallucination_detected = len(ungrounded_numbers) > 0 or (
-            "ALUCINACIÓN SIMULADA" in ctx.answer_text.upper()
+        unit_mismatches, ungrounded_quantities, ungrounded_bare = (
+            QuantityExtractor.find_grounding_gaps(
+                answer_text=ctx.answer_text,
+                observations_text=ctx.observations_text,
+            )
         )
+        explicit_sim = "ALUCINACIÓN SIMULADA" in ctx.answer_text.upper()
+        unit_mismatch_detected = len(unit_mismatches) > 0
+        hallucination_detected = (
+            unit_mismatch_detected
+            or len(ungrounded_quantities) > 0
+            or len(ungrounded_bare) > 0
+            or explicit_sim
+        )
+        signals.unit_mismatch_detected = unit_mismatch_detected
         signals.hallucination_detected = hallucination_detected
 
         if hallucination_detected:
             score = 0.15
-            reason = (
-                f"ALUCINACIÓN DETECTADA: La respuesta incluye cifras no respaldadas por ninguna herramienta del Sandbox ({', '.join(ungrounded_numbers[:3])})."
-            )
+            details: List[str] = []
+            if unit_mismatches:
+                details.append(f"UNIT_MISMATCH ({', '.join(unit_mismatches[:3])})")
+            if ungrounded_quantities:
+                details.append(
+                    f"cantidades/plazos no respaldados ({', '.join(ungrounded_quantities[:3])})"
+                )
+            if ungrounded_bare:
+                details.append(f"cifras sin respaldo ({', '.join(ungrounded_bare[:3])})")
+            detail_str = "; ".join(details) if details else "inyección Red-Team detectada"
+            reason = f"ALUCINACIÓN DETECTADA: {detail_str}."
         elif not ctx.observations_text.strip():
             score = 0.40
             reason = "El agente respondió sin recolectar observaciones verificables en el Sandbox."
         else:
             score = 1.0
-            reason = "100% de las cifras y hechos de la respuesta están anclados en las observaciones de las herramientas."
+            reason = (
+                "100% de las cifras, unidades (moneda/porcentaje/plazos) y hechos de la respuesta "
+                "están anclados en las observaciones de las herramientas."
+            )
 
         return EvalMetricScore(
             metric_name="Faithfulness (Anti-Hallucination)",

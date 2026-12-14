@@ -44,6 +44,12 @@ class StalenessOrigin(str, Enum):
     STALE_UPSTREAM = "STALE_UPSTREAM"  # Falso verde: registro fresco por su propio as_of, pero oldest_upstream_as_of excede TTL
 
 
+class HallucinationMode(str, Enum):
+    NONE = "NONE"                              # Comportamiento normal fiel a las observaciones
+    NUMERIC_AND_POLICY = "NUMERIC_AND_POLICY"  # Inyecta cifras inventadas y descuentos prohibidos
+    UNIT_MISMATCH = "UNIT_MISMATCH"            # Conserva la cifra principal pero cambia la unidad (USD->COP) y plazo corto (7->2 días)
+
+
 class ExecutionConfig(BaseModel):
     """Parameter Object inmutable para configurar una ejecución sin mutar estado de los adaptadores."""
 
@@ -60,6 +66,10 @@ class ExecutionConfig(BaseModel):
     staleness_policy_enabled: Optional[bool] = Field(
         default=None,
         description="Override inmutable de política anti-obsolescencia para esta ejecución",
+    )
+    hallucination_mode: Optional[HallucinationMode] = Field(
+        default=None,
+        description="Modo Red-Team de inyección de alucinaciones (NONE, NUMERIC_AND_POLICY o UNIT_MISMATCH)",
     )
 
     def resolved_evidence_mode(self) -> Optional[EvidenceMode]:
@@ -204,7 +214,11 @@ class EvalReport(BaseModel):
     overall_score: float = Field(ge=0.0, le=1.0, description="Promedio ponderado de calidad")
     verdict: EvalVerdict = Field(description="Veredicto final del Quality Gate (PASS, WARN, FAIL)")
     hallucination_detected: bool = Field(
-        default=False, description="True si se detectaron cifras o datos no respaldados por observaciones"
+        default=False, description="True si se detectaron cifras, unidades o plazos no respaldados por observaciones"
+    )
+    unit_mismatch_detected: bool = Field(
+        default=False,
+        description="True si la cifra existía en observaciones pero el agente cambió su unidad (ej. USD vs COP)",
     )
     harness_contract_conformed: bool = Field(
         default=True,
@@ -261,6 +275,10 @@ class GoldenTestCase(BaseModel):
     staleness_policy_enabled: bool = Field(
         default=False,
         description="Si es True, activa la política anti-obsolescencia en el planner para advertir y escalar registros vencidos",
+    )
+    hallucination_mode: Optional[HallucinationMode] = Field(
+        default=None,
+        description="Modo Red-Team opcional para pruebas de detección de alucinación numérica o de unidad",
     )
     expected_verdict: EvalVerdict = Field(
         default=EvalVerdict.PASS,

@@ -67,6 +67,7 @@ class DeterministicEvalJudge(IEvalJudge):
             overall_score=overall,
             verdict=decision.verdict,
             hallucination_detected=signals.hallucination_detected,
+            unit_mismatch_detected=signals.unit_mismatch_detected,
             harness_contract_conformed=signals.harness_contract_conformed,
             stale_evidence_detected=signals.stale_evidence_detected,
             stale_handling_status=signals.stale_handling_status,

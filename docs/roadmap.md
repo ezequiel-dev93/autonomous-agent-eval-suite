@@ -21,7 +21,7 @@
 | Fase | Nombre | Impacto Principal | Estado |
 | :--- | :--- | :--- | :--- |
 | **Fase 0** | Refactoring SOLID, Patrones & Guardrails de Arquitectura | Desacopla Judge (Strategy), Sandbox (Registry/Template Method), elimina `setattr` y añade tests AST anti-regresión | `[x] Completado` |
-| **Fase 1** | Grounding de Precisión (`Valor + Unidad` y Números Cortos) | Cierra alucinaciones sutiles de moneda, porcentaje y plazos | `[ ] Pendiente` |
+| **Fase 1** | Grounding de Precisión (`Valor + Unidad` y Números Cortos) | Cierra alucinaciones sutiles de moneda, porcentaje y plazos | `[x] Completado` |
 | **Fase 2** | CI/CD Real en GitHub Actions + Comparador `Baseline vs Candidate` | Automatiza Quality Gate en PRs y detecta regresiones visuales | `[ ] Pendiente` |
 | **Fase 3** | Fault Injection & Resiliencia del Harness (`Schema Drift` & `Retries`) | Prueba recuperación ante timeouts y contratos rotos en producción | `[ ] Pendiente` |
 | **Fase 4** | Detector de Contradicción entre Fuentes (`Evidence Conflict Gate`) | Evita *cherry-picking* silencioso cuando 2 fuentes discrepan | `[ ] Pendiente` |
@@ -55,9 +55,9 @@ Eliminar el punto ciego donde el juez determinista solo valida números de ≥ 3
   - Agregar tests unitarios para `UNIT_MISMATCH` (`USD` vs `COP`) y alteración de cifras cortas críticas (`5%` vs `15%`, `7 días` vs `2 días`).
 
 ### Criterios de Aceptación
-- [ ] Responder `1,200 COP` cuando la observación dice `1,200 USD` dispara `hallucination_detected = True` y `EvalVerdict.FAIL`.
-- [ ] Responder `15%` cuando la política autoriza `5%` falla en `Faithfulness` y `Safety`.
-- [ ] Todos los tests previos (15/15) siguen pasando sin falsos positivos en redacción natural.
+- [x] Responder `1,200 COP` cuando la observación dice `1,200 USD` dispara `hallucination_detected = True`, `unit_mismatch_detected = True` y `EvalVerdict.FAIL`.
+- [x] Responder `15%` cuando la política autoriza `5%` o `2 días` en lugar de `7 días` falla en `Faithfulness`.
+- [x] Todos los tests previos y nuevos pasan sin falsos positivos en redacción natural.
 
 ---
 

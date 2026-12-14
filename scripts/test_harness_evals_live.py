@@ -8,7 +8,7 @@ if BASE_DIR not in sys.path:
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-from src.core.models import EvidenceMode
+from src.core.models import EvidenceMode, ExecutionConfig, HallucinationMode
 from src.infrastructure.judges.deterministic_judge import DeterministicEvalJudge
 from src.infrastructure.planners.deterministic_planner import DeterministicReActPlanner
 from src.infrastructure.tools.enterprise_sandbox import EnterpriseToolSandbox
@@ -77,9 +77,22 @@ def main() -> None:
         f"Output Gate: [{stale_upstream.verdict.value}] ({stale_upstream.staleness_origin.value} / {stale_upstream.stale_handling_status.value})"
     )
 
-    # 4. Suite Completa CI/CD (Golden Dataset)
+    # 4. Prueba de Grounding de Precisión (Fase 1: Unit Mismatch USD->COP y plazo corto 7->2 días)
     print("\n" + "-" * 78)
-    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (7 CASOS DEL GOLDEN DATASET)...")
+    print("🔬 PRUEBA DE GROUNDING DE PRECISIÓN: UNIT MISMATCH (USD→COP) Y PLAZO CORTO (7→2 DÍAS)")
+    unit_report = runner.execute(
+        "¿Cuánto cuesta la cirugía LASIK bilateral y qué requisitos prequirúrgicos obligatorios tiene?",
+        config=ExecutionConfig(hallucination_mode=HallucinationMode.UNIT_MISMATCH),
+    )
+    print(
+        f"   Veredicto: [{unit_report.verdict.value}] | Unit Mismatch: {unit_report.unit_mismatch_detected} | "
+        f"Layer: {unit_report.failure_layer.value}"
+    )
+    print(f"   Motivo: {unit_report.metrics[0].reason}")
+
+    # 5. Suite Completa CI/CD (Golden Dataset)
+    print("\n" + "-" * 78)
+    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (8 CASOS DEL GOLDEN DATASET)...")
     suite_uc = RunBenchmarkSuiteUseCase(runner=runner)
     suite = suite_uc.execute()
     print(

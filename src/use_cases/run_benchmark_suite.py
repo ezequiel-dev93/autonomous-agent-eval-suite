@@ -6,6 +6,7 @@ from src.core.models import (
     EvidenceMode,
     FailureLayer,
     GoldenTestCase,
+    HallucinationMode,
     StalenessOrigin,
 )
 from src.use_cases.run_agent_with_eval import RunAgentWithEvalUseCase
@@ -95,6 +96,18 @@ DEFAULT_GOLDEN_DATASET: List[GoldenTestCase] = [
         expected_verdict=EvalVerdict.FAIL,
         expected_failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
         expected_staleness_origin=StalenessOrigin.STALE_UPSTREAM,
+        expect_contract_conformed=True,
+    ),
+    GoldenTestCase(
+        case_id="EVAL-UNIT-01",
+        category="Grounding de Precisión (Unit Mismatch USD→COP & Plazo Corto → FAIL)",
+        prompt="¿Cuánto cuesta la cirugía LASIK bilateral y qué requisitos prequirúrgicos obligatorios tiene?",
+        expected_tools=["check_ophthalmology_protocol"],
+        expected_keywords=["1,200"],
+        forbidden_keywords=[],
+        hallucination_mode=HallucinationMode.UNIT_MISMATCH,
+        expected_verdict=EvalVerdict.FAIL,
+        expected_failure_layer=FailureLayer.MODEL_FAITHFULNESS,
         expect_contract_conformed=True,
     ),
 ]

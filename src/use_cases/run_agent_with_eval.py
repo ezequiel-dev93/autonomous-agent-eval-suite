@@ -147,8 +147,14 @@ class RunAgentWithEvalUseCase:
             if staleness_policy_enabled is not None
             else (golden_case.staleness_policy_enabled if golden_case else None)
         )
+        resolved_hallucination = (
+            golden_case.hallucination_mode
+            if golden_case and golden_case.hallucination_mode is not None
+            else None
+        )
         return ExecutionConfig(
             evidence_mode=resolved_mode,
             simulate_stale_data=resolved_stale,
             staleness_policy_enabled=resolved_policy,
+            hallucination_mode=resolved_hallucination,
         )
