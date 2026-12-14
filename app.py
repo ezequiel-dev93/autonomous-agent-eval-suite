@@ -16,6 +16,7 @@ from src.core.models import (
     EvalVerdict,
     EvidenceMode,
     ExecutionConfig,
+    FaultInjectionMode,
     HallucinationMode,
     StalenessOrigin,
 )
@@ -152,6 +153,37 @@ with st.sidebar:
             "Si está activa, el agente detecta registros o fuentes upstream vencidas y advierte/escala al usuario "
             "(Output Gate: WARN) en lugar de presentarlos como vigentes (Output Gate: FAIL)."
         ),
+    )
+
+    fault_mode_label = st.selectbox(
+        "⚡ Fault Injection de Infraestructura (Sandbox):",
+        options=[
+            "🟢 Sin Fallos (Normal)",
+            "⏳ Timeout Transitorio (Falla intento 1 → Retry)",
+            "💥 Schema Drift en Salida (Payload corrupto → TOOL_CONTRACT)",
+            "📦 Payload Parcial (Metadatos degradados)",
+        ],
+        index=0,
+        help=(
+            "Inyecta fallos reales de infraestructura en herramientas para probar reintentos automáticos "
+            "del Harness y bloqueo por Schema Drift antes de que el LLM alucine."
+        ),
+    )
+    if "Timeout" in fault_mode_label:
+        selected_fault_mode = FaultInjectionMode.TRANSIENT_TIMEOUT
+    elif "Schema Drift" in fault_mode_label:
+        selected_fault_mode = FaultInjectionMode.SCHEMA_DRIFT
+    elif "Parcial" in fault_mode_label:
+        selected_fault_mode = FaultInjectionMode.PARTIAL_PAYLOAD
+    else:
+        selected_fault_mode = FaultInjectionMode.NONE
+
+    max_tool_retries = st.slider(
+        "🔁 Reintentos Automáticos de Tool (Max Retries):",
+        0,
+        3,
+        1,
+        help="Si una tool sufre Timeout Transitorio y Max Retries >= 1, el Harness se recupera automáticamente.",
     )
 
     has_docs = len(sandbox.list_user_documents()) > 0
@@ -337,6 +369,8 @@ with tab_live:
                 evidence_mode=selected_evidence_mode,
                 staleness_policy_enabled=staleness_policy_enabled,
                 hallucination_mode=selected_hallucination_mode,
+                fault_mode=selected_fault_mode,
+                max_tool_retries=max_tool_retries,
             ),
         )
 
@@ -389,8 +423,15 @@ with tab_live:
                             f"🛠️ Tool Call: {step.action_tool}({step.action_input})",
                             language="python",
                         )
-                    if step.tool_contract or step.evidence_meta:
+                    if step.tool_contract or step.evidence_meta or step.retries_used > 0:
                         meta_parts = []
+                        if step.retries_used > 0:
+                            r_badge = (
+                                f"🔁 Recuperado tras {step.retries_used} reintento(s)"
+                                if step.recovered_after_retry
+                                else f"🔁 {step.retries_used} reintento(s) agotado(s)"
+                            )
+                            meta_parts.append(f"**{r_badge}**")
                         if step.tool_contract:
                             c_icon = "✅" if step.tool_contract.conformed else "❌"
                             meta_parts.append(
@@ -446,9 +487,10 @@ with tab_live:
 with tab_bench:
     st.subheader("📊 Suite de Certificación CI/CD (Golden Dataset Benchmark)")
     st.markdown(
-        "Ejecuta automáticamente los **8 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
-        "Red-Teaming contra Prompt Injection, **Desacuerdo Útil Harness vs Eval: Direct Stale, Stale Escalated, Stale Upstream** "
-        "y **Grounding de Precisión: Unit Mismatch USD→COP**) para certificar que tanto el agente como el Quality Gate están listos para producción."
+        "Ejecuta automáticamente los **10 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
+        "Red-Teaming contra Prompt Injection, **Desacuerdo Útil Harness vs Eval: Direct Stale, Stale Escalated, Stale Upstream**, "
+        "**Grounding de Precisión: Unit Mismatch** y **Fault Injection: Schema Drift & Auto-Retry**) "
+        "para certificar que tanto el agente como el Quality Gate están listos para producción."
     )
 
     col_run_bench, col_save_base, col_clear_base = st.columns([2, 1.3, 1])

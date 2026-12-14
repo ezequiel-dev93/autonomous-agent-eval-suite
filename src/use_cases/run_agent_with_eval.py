@@ -1,5 +1,5 @@
 import time
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.models import (
     AgentStopReason,
@@ -7,8 +7,10 @@ from src.core.models import (
     EvalReport,
     EvidenceMode,
     ExecutionConfig,
+    FaultInjectionMode,
     GoldenTestCase,
     ReActStep,
+    ToolExecutionResult,
 )
 from src.core.ports import IAgentPlanner, IEvalJudge, IToolSandbox
 
@@ -71,16 +73,22 @@ class RunAgentWithEvalUseCase:
                 stop_reason = AgentStopReason.COMPLETED
                 break
 
-            tool_result = self.sandbox.execute_tool_structured(
+            tool_result, retries_used = self._execute_tool_with_retry(
                 tool_name=next_step.action_tool,
                 arguments=next_step.action_input,
-                simulate_stale_data=stale_mode,
-                evidence_mode=resolved_mode,
+                stale_mode=stale_mode,
+                resolved_mode=resolved_mode,
+                fault_mode=resolved_config.fault_mode,
+                max_retries=resolved_config.max_tool_retries,
             )
             observation = tool_result.observation
             next_step.observation = observation
             next_step.tool_contract = tool_result.contract
             next_step.evidence_meta = tool_result.evidence
+            next_step.retries_used = retries_used
+            next_step.recovered_after_retry = (
+                retries_used > 0 and tool_result.contract.conformed
+            )
             next_step.latency_ms = round((time.perf_counter() - s0) * 1000, 2)
             steps.append(next_step)
 
@@ -98,6 +106,7 @@ class RunAgentWithEvalUseCase:
             config=resolved_config,
         )
         total_ms = round((time.perf_counter() - t0) * 1000, 2)
+        total_retries = sum(s.retries_used for s in steps)
 
         total_chars = len(task_prompt) + len(final_answer) + sum(
             len(s.thought) + len(s.observation or "") for s in steps
@@ -111,6 +120,7 @@ class RunAgentWithEvalUseCase:
             final_answer=final_answer,
             stop_reason=stop_reason,
             total_latency_ms=total_ms,
+            total_retries=total_retries,
             estimated_tokens=est_tokens,
             estimated_cost_usd=est_cost,
         )
@@ -118,6 +128,36 @@ class RunAgentWithEvalUseCase:
         return self.judge.evaluate_trajectory(
             trajectory=trajectory, golden_case=golden_case
         )
+
+    def _execute_tool_with_retry(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        stale_mode: bool,
+        resolved_mode: Optional[EvidenceMode],
+        fault_mode: FaultInjectionMode,
+        max_retries: int,
+    ) -> Tuple[ToolExecutionResult, int]:
+        max_attempts = 1 + max(0, max_retries)
+        last_result: Optional[ToolExecutionResult] = None
+        attempts_done = 0
+
+        for attempt in range(1, max_attempts + 1):
+            attempts_done = attempt
+            result = self.sandbox.execute_tool_structured(
+                tool_name=tool_name,
+                arguments=arguments,
+                simulate_stale_data=stale_mode,
+                evidence_mode=resolved_mode,
+                fault_mode=fault_mode,
+                attempt=attempt,
+            )
+            last_result = result
+            if result.contract.conformed or not result.contract.transient_error:
+                break
+
+        assert last_result is not None
+        return last_result, max(0, attempts_done - 1)
 
     @staticmethod
     def _resolve_config(
@@ -152,9 +192,19 @@ class RunAgentWithEvalUseCase:
             if golden_case and golden_case.hallucination_mode is not None
             else None
         )
+        resolved_fault = (
+            golden_case.fault_mode
+            if golden_case is not None
+            else FaultInjectionMode.NONE
+        )
+        resolved_retries = (
+            golden_case.max_tool_retries if golden_case is not None else 1
+        )
         return ExecutionConfig(
             evidence_mode=resolved_mode,
             simulate_stale_data=resolved_stale,
             staleness_policy_enabled=resolved_policy,
             hallucination_mode=resolved_hallucination,
+            fault_mode=resolved_fault,
+            max_tool_retries=resolved_retries,
         )

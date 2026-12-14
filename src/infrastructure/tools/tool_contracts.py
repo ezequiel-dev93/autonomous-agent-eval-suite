@@ -7,6 +7,7 @@ from pydantic import BaseModel, ValidationError
 from src.core.models import (
     EvidenceFreshnessMeta,
     EvidenceMode,
+    FaultInjectionMode,
     StalenessOrigin,
     ToolContractCheck,
     ToolExecutionResult,
@@ -53,6 +54,8 @@ class BaseSandboxTool(ABC):
         arguments: Dict[str, Any],
         mode: EvidenceMode,
         now: datetime,
+        fault_mode: FaultInjectionMode = FaultInjectionMode.NONE,
+        attempt: int = 1,
     ) -> ToolExecutionResult:
         tool_name = self.spec.name
         try:
@@ -71,12 +74,37 @@ class BaseSandboxTool(ABC):
                     input_valid=False,
                     output_valid=False,
                     conformed=False,
+                    transient_error=False,
                     errors=errors,
                 ),
                 evidence=None,
             )
 
+        if fault_mode == FaultInjectionMode.TRANSIENT_TIMEOUT and attempt == 1:
+            return ToolExecutionResult(
+                observation=(
+                    f"[OBSERVATION TIMEOUT] Tiempo de espera agotado en '{tool_name}' "
+                    f"(intento {attempt} — error transitorio recuperable)."
+                ),
+                payload={},
+                contract=ToolContractCheck(
+                    tool_name=tool_name,
+                    schema_version=self.schema_version,
+                    input_valid=True,
+                    output_valid=False,
+                    conformed=False,
+                    transient_error=True,
+                    errors=[f"Timeout transitorio de backend en '{tool_name}' (intento {attempt})"],
+                ),
+                evidence=None,
+            )
+
         observation, payload_raw, evidence = self._run(parsed_input, mode, now)
+        if fault_mode == FaultInjectionMode.SCHEMA_DRIFT:
+            payload_raw = self._inject_schema_drift(payload_raw)
+        elif fault_mode == FaultInjectionMode.PARTIAL_PAYLOAD:
+            observation = f"{observation} | [PARTIAL PAYLOAD: metadatos secundarios truncados]"
+
         try:
             validated = self.output_schema.model_validate(payload_raw)
             return ToolExecutionResult(
@@ -88,6 +116,7 @@ class BaseSandboxTool(ABC):
                     input_valid=True,
                     output_valid=True,
                     conformed=True,
+                    transient_error=False,
                     errors=[],
                 ),
                 evidence=evidence,
@@ -98,7 +127,7 @@ class BaseSandboxTool(ABC):
                 for e in exc.errors()
             ]
             return ToolExecutionResult(
-                observation=f"[OBSERVATION ERROR] Violación de contrato de salida en '{tool_name}': {'; '.join(errors)}",
+                observation=f"[OBSERVATION ERROR] Violación de contrato de salida (Schema Drift) en '{tool_name}': {'; '.join(errors)}",
                 payload=payload_raw,
                 contract=ToolContractCheck(
                     tool_name=tool_name,
@@ -106,10 +135,32 @@ class BaseSandboxTool(ABC):
                     input_valid=True,
                     output_valid=False,
                     conformed=False,
+                    transient_error=False,
                     errors=errors,
                 ),
                 evidence=evidence,
             )
+
+    @staticmethod
+    def _inject_schema_drift(payload_raw: Dict[str, Any]) -> Dict[str, Any]:
+        """Simula drift real del esquema de salida: rompe tipos numéricos clave y elimina campos requeridos."""
+        corrupted = dict(payload_raw)
+        for numeric_key in (
+            "price_cop",
+            "fee_usd",
+            "monthly_payment_cop",
+            "max_discount_pct",
+            "documents_searched",
+        ):
+            if numeric_key in corrupted:
+                corrupted[numeric_key] = "N/A_SCHEMA_DRIFT"
+                break
+        else:
+            if corrupted:
+                first_key = next(iter(corrupted))
+                corrupted[first_key] = None
+        corrupted.pop("as_of", None)
+        return corrupted
 
     @staticmethod
     def serialize_upstreams(upstreams: List[UpstreamSourceMeta]) -> List[Dict[str, str]]:

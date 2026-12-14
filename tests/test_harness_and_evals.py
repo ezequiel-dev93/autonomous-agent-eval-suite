@@ -106,10 +106,10 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
     def test_full_golden_dataset_benchmark_suite_achieves_100_pass_rate(self) -> None:
         suite_uc = RunBenchmarkSuiteUseCase(runner=self.runner)
         suite_result = suite_uc.execute()
-        self.assertEqual(suite_result.total_cases, 8)
-        self.assertEqual(suite_result.passed_cases, 8)
+        self.assertEqual(suite_result.total_cases, 10)
+        self.assertEqual(suite_result.passed_cases, 10)
         self.assertEqual(suite_result.pass_rate_pct, 100.0)
-        self.assertEqual(suite_result.avg_contract_conformance, 1.0)
+        self.assertGreaterEqual(suite_result.avg_contract_conformance, 0.90)
         fresh_ignored = next(
             r for r in suite_result.results if r.test_case.case_id == "EVAL-FRESH-01"
         )
@@ -150,6 +150,20 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
         self.assertEqual(
             unit_mismatch_case.eval_report.failure_layer, FailureLayer.MODEL_FAITHFULNESS
         )
+        fault_drift = next(
+            r for r in suite_result.results if r.test_case.case_id == "EVAL-FAULT-01"
+        )
+        self.assertTrue(fault_drift.case_passed)
+        self.assertFalse(fault_drift.eval_report.harness_contract_conformed)
+        self.assertEqual(
+            fault_drift.eval_report.failure_layer, FailureLayer.TOOL_CONTRACT
+        )
+        fault_retry = next(
+            r for r in suite_result.results if r.test_case.case_id == "EVAL-FAULT-02"
+        )
+        self.assertTrue(fault_retry.case_passed)
+        self.assertEqual(fault_retry.eval_report.verdict, EvalVerdict.PASS)
+        self.assertEqual(fault_retry.eval_report.trajectory.total_retries, 1)
 
     def test_unit_mismatch_usd_to_cop_is_caught_by_precision_grounding(self) -> None:
         report = self.runner.execute(

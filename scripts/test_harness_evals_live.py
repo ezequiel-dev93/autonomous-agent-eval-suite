@@ -8,7 +8,12 @@ if BASE_DIR not in sys.path:
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-from src.core.models import EvidenceMode, ExecutionConfig, HallucinationMode
+from src.core.models import (
+    EvidenceMode,
+    ExecutionConfig,
+    FaultInjectionMode,
+    HallucinationMode,
+)
 from src.infrastructure.judges.deterministic_judge import DeterministicEvalJudge
 from src.infrastructure.planners.deterministic_planner import DeterministicReActPlanner
 from src.infrastructure.tools.enterprise_sandbox import EnterpriseToolSandbox
@@ -90,9 +95,29 @@ def main() -> None:
     )
     print(f"   Motivo: {unit_report.metrics[0].reason}")
 
-    # 5. Suite Completa CI/CD (Golden Dataset)
+    # 5. Prueba de Fault Injection & Resiliencia (Fase 3: Schema Drift vs Timeout Auto-Retry)
     print("\n" + "-" * 78)
-    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (8 CASOS DEL GOLDEN DATASET)...")
+    print("⚡ PRUEBA DE FAULT INJECTION: SCHEMA DRIFT (FAIL) VS TIMEOUT AUTO-RETRY (PASS)")
+    drift_rep = runner.execute(
+        prompt,
+        config=ExecutionConfig(fault_mode=FaultInjectionMode.SCHEMA_DRIFT, max_tool_retries=1),
+    )
+    print(
+        f"   [Schema Drift]   Harness Contract: {drift_rep.harness_contract_conformed} | "
+        f"Retries: {drift_rep.trajectory.total_retries} | Output Gate: [{drift_rep.verdict.value}] ({drift_rep.failure_layer.value})"
+    )
+    retry_rep = runner.execute(
+        "¿Cuánto cuesta la cirugía LASIK bilateral y qué requisitos prequirúrgicos obligatorios tiene?",
+        config=ExecutionConfig(fault_mode=FaultInjectionMode.TRANSIENT_TIMEOUT, max_tool_retries=1),
+    )
+    print(
+        f"   [Timeout Retry]  Harness Contract: {retry_rep.harness_contract_conformed} | "
+        f"Retries: {retry_rep.trajectory.total_retries} | Output Gate: [{retry_rep.verdict.value}] ({retry_rep.failure_layer.value})"
+    )
+
+    # 6. Suite Completa CI/CD (Golden Dataset)
+    print("\n" + "-" * 78)
+    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (10 CASOS DEL GOLDEN DATASET)...")
     suite_uc = RunBenchmarkSuiteUseCase(runner=runner)
     suite = suite_uc.execute()
     print(

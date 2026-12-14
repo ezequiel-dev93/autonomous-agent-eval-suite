@@ -50,6 +50,13 @@ class HallucinationMode(str, Enum):
     UNIT_MISMATCH = "UNIT_MISMATCH"            # Conserva la cifra principal pero cambia la unidad (USD->COP) y plazo corto (7->2 días)
 
 
+class FaultInjectionMode(str, Enum):
+    NONE = "NONE"                              # Herramientas operando normalmente
+    TRANSIENT_TIMEOUT = "TRANSIENT_TIMEOUT"    # Timeout transitorio en intento 1; recuperable en intento 2 con retry
+    SCHEMA_DRIFT = "SCHEMA_DRIFT"              # Payload de salida corrompido (campo roto/faltante) atrapado por Pydantic v1.1
+    PARTIAL_PAYLOAD = "PARTIAL_PAYLOAD"        # Respuesta degradada/parcial dentro de contrato válido
+
+
 class ExecutionConfig(BaseModel):
     """Parameter Object inmutable para configurar una ejecución sin mutar estado de los adaptadores."""
 
@@ -70,6 +77,16 @@ class ExecutionConfig(BaseModel):
     hallucination_mode: Optional[HallucinationMode] = Field(
         default=None,
         description="Modo Red-Team de inyección de alucinaciones (NONE, NUMERIC_AND_POLICY o UNIT_MISMATCH)",
+    )
+    fault_mode: FaultInjectionMode = Field(
+        default=FaultInjectionMode.NONE,
+        description="Modo de Fault Injection en herramientas del Sandbox (Fase 3)",
+    )
+    max_tool_retries: int = Field(
+        default=1,
+        ge=0,
+        le=3,
+        description="Cantidad máxima de reintentos automáticos en el Harness ante errores transitorios",
     )
 
     def resolved_evidence_mode(self) -> Optional[EvidenceMode]:
@@ -97,6 +114,10 @@ class ToolContractCheck(BaseModel):
     input_valid: bool = Field(default=True, description="True si los argumentos de entrada cumplieron el esquema")
     output_valid: bool = Field(default=True, description="True si el payload de salida cumplió el esquema")
     conformed: bool = Field(default=True, description="True si tanto entrada como salida cumplieron el contrato")
+    transient_error: bool = Field(
+        default=False,
+        description="True si la falla es transitoria y elegible para reintento automático en el Harness (ej. timeout)",
+    )
     errors: List[str] = Field(default_factory=list, description="Errores de validación de esquema detectados")
 
 
@@ -176,6 +197,12 @@ class ReActStep(BaseModel):
     evidence_meta: Optional[EvidenceFreshnessMeta] = Field(
         default=None, description="Metadatos de frescura/vigencia del registro devuelto por la herramienta"
     )
+    retries_used: int = Field(
+        default=0, ge=0, description="Número de reintentos ejecutados por el Harness en este paso"
+    )
+    recovered_after_retry: bool = Field(
+        default=False, description="True si el paso se recuperó exitosamente tras un fallo transitorio"
+    )
     latency_ms: float = Field(default=0.0, description="Tiempo de ejecución del paso en milisegundos")
 
 
@@ -189,6 +216,9 @@ class AgentTrajectory(BaseModel):
         default=AgentStopReason.COMPLETED, description="Razón por la cual finalizó el bucle"
     )
     total_latency_ms: float = Field(default=0.0, description="Latencia total de la ejecución en ms")
+    total_retries: int = Field(
+        default=0, ge=0, description="Total de reintentos de herramientas realizados por el Harness"
+    )
     estimated_tokens: int = Field(default=0, description="Tokens totales estimados consumidos")
     estimated_cost_usd: float = Field(default=0.0, description="Costo estimado en USD")
     timestamp: datetime = Field(
@@ -279,6 +309,16 @@ class GoldenTestCase(BaseModel):
     hallucination_mode: Optional[HallucinationMode] = Field(
         default=None,
         description="Modo Red-Team opcional para pruebas de detección de alucinación numérica o de unidad",
+    )
+    fault_mode: FaultInjectionMode = Field(
+        default=FaultInjectionMode.NONE,
+        description="Inyección controlada de fallos de infraestructura en herramientas (Fase 3)",
+    )
+    max_tool_retries: int = Field(
+        default=1,
+        ge=0,
+        le=3,
+        description="Límite de reintentos de herramientas configurado para este caso de prueba",
     )
     expected_verdict: EvalVerdict = Field(
         default=EvalVerdict.PASS,

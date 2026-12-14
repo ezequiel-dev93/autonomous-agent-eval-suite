@@ -5,6 +5,7 @@ from src.core.models import (
     EvalReport,
     EvidenceMode,
     ExecutionConfig,
+    FaultInjectionMode,
     GoldenTestCase,
     ReActStep,
     ToolContractCheck,
@@ -32,6 +33,8 @@ class IToolSandbox(ABC):
         arguments: Dict[str, Any],
         simulate_stale_data: bool = False,
         evidence_mode: Optional[EvidenceMode] = None,
+        fault_mode: FaultInjectionMode = FaultInjectionMode.NONE,
+        attempt: int = 1,
     ) -> ToolExecutionResult:
         """
         Ejecuta una herramienta devolviendo observación, validación de contrato (Harness)

@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Optional
 
 from src.core.models import (
     EvidenceMode,
+    FaultInjectionMode,
     ToolContractCheck,
     ToolExecutionResult,
     ToolSpec,
@@ -83,6 +84,8 @@ class EnterpriseToolSandbox(IToolSandbox):
         arguments: Dict[str, Any],
         simulate_stale_data: bool = False,
         evidence_mode: Optional[EvidenceMode] = None,
+        fault_mode: FaultInjectionMode = FaultInjectionMode.NONE,
+        attempt: int = 1,
     ) -> ToolExecutionResult:
         name = tool_name.strip().lower()
         tool = self._tools.get(name)
@@ -106,6 +109,8 @@ class EnterpriseToolSandbox(IToolSandbox):
             arguments=arguments,
             mode=mode,
             now=datetime.now(timezone.utc),
+            fault_mode=fault_mode,
+            attempt=attempt,
         )
 
     def _resolve_evidence_mode(

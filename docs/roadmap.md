@@ -23,7 +23,7 @@
 | **Fase 0** | Refactoring SOLID, Patrones & Guardrails de Arquitectura | Desacopla Judge (Strategy), Sandbox (Registry/Template Method), elimina `setattr` y añade tests AST anti-regresión | `[x] Completado` |
 | **Fase 1** | Grounding de Precisión (`Valor + Unidad` y Números Cortos) | Cierra alucinaciones sutiles de moneda, porcentaje y plazos | `[x] Completado` |
 | **Fase 2** | CI/CD Real en GitHub Actions + Comparador `Baseline vs Candidate` | Automatiza Quality Gate en PRs y detecta regresiones visuales | `[x] Completado` |
-| **Fase 3** | Fault Injection & Resiliencia del Harness (`Schema Drift` & `Retries`) | Prueba recuperación ante timeouts y contratos rotos en producción | `[ ] Pendiente` |
+| **Fase 3** | Fault Injection & Resiliencia del Harness (`Schema Drift` & `Retries`) | Prueba recuperación ante timeouts y contratos rotos en producción | `[x] Completado` |
 | **Fase 4** | Detector de Contradicción entre Fuentes (`Evidence Conflict Gate`) | Evita *cherry-picking* silencioso cuando 2 fuentes discrepan | `[ ] Pendiente` |
 | **Fase 5** | Eficiencia de Ejecución, Idempotencia y Guardrails FinOps | Controla llamadas duplicadas, presupuestos de costo y latencia SLA | `[ ] Pendiente` |
 
@@ -104,8 +104,8 @@ Demostrar cómo el Agent Harness maneja fallos reales de infraestructura en herr
   - Selector de *Fault Injection* en el Studio.
 
 ### Criterios de Aceptación
-- [ ] `TRANSIENT_TIMEOUT` se recupera automáticamente en el intento 2 y registra `retries_used = 1` sin degradar `Faithfulness`.
-- [ ] `SCHEMA_DRIFT` en el payload de salida es bloqueado por el Harness (`output_valid = False`, `FailureLayer.TOOL_CONTRACT`).
+- [x] `TRANSIENT_TIMEOUT` se recupera automáticamente en el intento 2 y registra `retries_used = 1` sin degradar `Faithfulness`.
+- [x] `SCHEMA_DRIFT` en el payload de salida es bloqueado por el Harness (`output_valid = False`, `FailureLayer.TOOL_CONTRACT`) sin desperdiciar reintentos.
 
 ---
 
