@@ -3,8 +3,8 @@ from typing import Any, Dict, List, Optional
 
 from src.core.models import (
     EvidenceMode,
-    FaultInjectionMode,
     ToolContractCheck,
+    ToolExecutionOptions,
     ToolExecutionResult,
     ToolSpec,
 )
@@ -75,19 +75,16 @@ class EnterpriseToolSandbox(IToolSandbox):
         return self.execute_tool_structured(
             tool_name=tool_name,
             arguments=arguments,
-            simulate_stale_data=self.simulate_stale_data,
+            options=ToolExecutionOptions(simulate_stale_data=self.simulate_stale_data),
         ).observation
 
     def execute_tool_structured(
         self,
         tool_name: str,
         arguments: Dict[str, Any],
-        simulate_stale_data: bool = False,
-        evidence_mode: Optional[EvidenceMode] = None,
-        fault_mode: FaultInjectionMode = FaultInjectionMode.NONE,
-        attempt: int = 1,
-        simulate_source_conflict: bool = False,
+        options: Optional[ToolExecutionOptions] = None,
     ) -> ToolExecutionResult:
+        opts = options or ToolExecutionOptions()
         name = tool_name.strip().lower()
         tool = self._tools.get(name)
         if tool is None:
@@ -105,14 +102,12 @@ class EnterpriseToolSandbox(IToolSandbox):
                 evidence=None,
             )
 
-        mode = self._resolve_evidence_mode(simulate_stale_data, evidence_mode)
+        mode = self._resolve_evidence_mode(opts.simulate_stale_data, opts.evidence_mode)
         return tool.execute(
             arguments=arguments,
             mode=mode,
             now=datetime.now(timezone.utc),
-            fault_mode=fault_mode,
-            attempt=attempt,
-            simulate_source_conflict=simulate_source_conflict,
+            options=opts,
         )
 
     def _resolve_evidence_mode(

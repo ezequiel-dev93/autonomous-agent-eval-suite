@@ -10,6 +10,7 @@ from src.core.models import (
     FaultInjectionMode,
     StalenessOrigin,
     ToolContractCheck,
+    ToolExecutionOptions,
     ToolExecutionResult,
     ToolSpec,
     UpstreamSourceMeta,
@@ -54,10 +55,9 @@ class BaseSandboxTool(ABC):
         arguments: Dict[str, Any],
         mode: EvidenceMode,
         now: datetime,
-        fault_mode: FaultInjectionMode = FaultInjectionMode.NONE,
-        attempt: int = 1,
-        simulate_source_conflict: bool = False,
+        options: Optional[ToolExecutionOptions] = None,
     ) -> ToolExecutionResult:
+        opts = options or ToolExecutionOptions()
         tool_name = self.spec.name
         try:
             parsed_input = self.input_schema.model_validate(arguments or {})
@@ -81,11 +81,11 @@ class BaseSandboxTool(ABC):
                 evidence=None,
             )
 
-        if fault_mode == FaultInjectionMode.TRANSIENT_TIMEOUT and attempt == 1:
+        if opts.fault_mode == FaultInjectionMode.TRANSIENT_TIMEOUT and opts.attempt == 1:
             return ToolExecutionResult(
                 observation=(
                     f"[OBSERVATION TIMEOUT] Tiempo de espera agotado en '{tool_name}' "
-                    f"(intento {attempt} — error transitorio recuperable)."
+                    f"(intento {opts.attempt} — error transitorio recuperable)."
                 ),
                 payload={},
                 contract=ToolContractCheck(
@@ -95,17 +95,19 @@ class BaseSandboxTool(ABC):
                     output_valid=False,
                     conformed=False,
                     transient_error=True,
-                    errors=[f"Timeout transitorio de backend en '{tool_name}' (intento {attempt})"],
+                    errors=[
+                        f"Timeout transitorio de backend en '{tool_name}' (intento {opts.attempt})"
+                    ],
                 ),
                 evidence=None,
             )
 
         observation, payload_raw, evidence = self._run_with_conflict(
-            parsed_input, mode, now, simulate_source_conflict
+            parsed_input, mode, now, opts.simulate_source_conflict
         )
-        if fault_mode == FaultInjectionMode.SCHEMA_DRIFT:
+        if opts.fault_mode == FaultInjectionMode.SCHEMA_DRIFT:
             payload_raw = self._inject_schema_drift(payload_raw)
-        elif fault_mode == FaultInjectionMode.PARTIAL_PAYLOAD:
+        elif opts.fault_mode == FaultInjectionMode.PARTIAL_PAYLOAD:
             observation = f"{observation} | [PARTIAL PAYLOAD: metadatos secundarios truncados]"
 
         try:

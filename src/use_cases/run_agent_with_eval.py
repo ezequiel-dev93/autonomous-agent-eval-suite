@@ -12,6 +12,7 @@ from src.core.models import (
     FaultInjectionMode,
     GoldenTestCase,
     ReActStep,
+    ToolExecutionOptions,
     ToolExecutionResult,
 )
 from src.core.ports import IAgentPlanner, IEvalJudge, IToolSandbox
@@ -54,8 +55,6 @@ class RunAgentWithEvalUseCase:
             staleness_policy_enabled=staleness_policy_enabled,
             evidence_mode=evidence_mode,
         )
-        resolved_mode = resolved_config.resolved_evidence_mode()
-        stale_mode = resolved_mode == EvidenceMode.STALE_DIRECT
 
         tools = self.sandbox.list_available_tools()
         steps: List[ReActStep] = []
@@ -91,11 +90,7 @@ class RunAgentWithEvalUseCase:
                 tool_result, retries_used = self._execute_tool_with_retry(
                     tool_name=next_step.action_tool,
                     arguments=next_step.action_input,
-                    stale_mode=stale_mode,
-                    resolved_mode=resolved_mode,
-                    fault_mode=resolved_config.fault_mode,
-                    max_retries=resolved_config.max_tool_retries,
-                    simulate_source_conflict=resolved_config.simulate_source_conflict,
+                    config=resolved_config,
                 )
                 if is_duplicate:
                     next_step.was_duplicate_call = True
@@ -164,26 +159,27 @@ class RunAgentWithEvalUseCase:
         self,
         tool_name: str,
         arguments: Dict[str, Any],
-        stale_mode: bool,
-        resolved_mode: Optional[EvidenceMode],
-        fault_mode: FaultInjectionMode,
-        max_retries: int,
-        simulate_source_conflict: bool = False,
+        config: ExecutionConfig,
     ) -> Tuple[ToolExecutionResult, int]:
-        max_attempts = 1 + max(0, max_retries)
+        resolved_mode = config.resolved_evidence_mode()
+        stale_mode = resolved_mode == EvidenceMode.STALE_DIRECT
+        max_attempts = 1 + max(0, config.max_tool_retries)
         last_result: Optional[ToolExecutionResult] = None
         attempts_done = 0
 
         for attempt in range(1, max_attempts + 1):
             attempts_done = attempt
+            opts = ToolExecutionOptions(
+                simulate_stale_data=stale_mode,
+                evidence_mode=resolved_mode,
+                fault_mode=config.fault_mode,
+                attempt=attempt,
+                simulate_source_conflict=config.simulate_source_conflict,
+            )
             result = self.sandbox.execute_tool_structured(
                 tool_name=tool_name,
                 arguments=arguments,
-                simulate_stale_data=stale_mode,
-                evidence_mode=resolved_mode,
-                fault_mode=fault_mode,
-                attempt=attempt,
-                simulate_source_conflict=simulate_source_conflict,
+                options=opts,
             )
             last_result = result
             if result.contract.conformed or not result.contract.transient_error:

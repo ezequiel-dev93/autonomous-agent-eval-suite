@@ -157,6 +157,18 @@ class ExecutionConfig(BaseModel):
         return None
 
 
+class ToolExecutionOptions(BaseModel):
+    """Parameter Object inmutable para parametrizar una invocación de herramienta en el Sandbox (SRP)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    simulate_stale_data: bool = False
+    evidence_mode: Optional[EvidenceMode] = None
+    fault_mode: FaultInjectionMode = FaultInjectionMode.NONE
+    attempt: int = Field(default=1, ge=1)
+    simulate_source_conflict: bool = False
+
+
 class ToolSpec(BaseModel):
     name: str = Field(description="Nombre único de la herramienta en snake_case")
     description: str = Field(description="Descripción clara de qué hace y cuándo usarla")
