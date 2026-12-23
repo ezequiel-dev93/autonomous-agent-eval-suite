@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
@@ -299,6 +300,10 @@ class ReActStep(BaseModel):
 
 
 class AgentTrajectory(BaseModel):
+    trace_id: str = Field(
+        default_factory=lambda: uuid.uuid4().hex,
+        description="Identificador único W3C / OpenTelemetry de 32 hex chars para trazabilidad y replay",
+    )
     task_prompt: str = Field(description="Misión o pregunta original del usuario")
     steps: List[ReActStep] = Field(
         default_factory=list, description="Traza completa de pasos Thought -> Action -> Observation"
@@ -542,3 +547,28 @@ class BenchmarkComparisonReport(BaseModel):
     case_diffs: List[BenchmarkCaseDiff] = Field(default_factory=list)
     gate_passed: bool = True
     summary: str = ""
+
+
+class TraceReplayResult(BaseModel):
+    """Resultado de re-auditoría offline ($0) sobre una traza JSON / JSONL externa o exportada."""
+
+    trace_id: str = Field(description="Identificador único de la traza re-evaluada")
+    source_format: str = Field(
+        description="Formato detectado de entrada (eval_report_json, agent_trajectory_json o jsonl_record)"
+    )
+    replayed_report: EvalReport = Field(
+        description="Nuevo dictamen emitido por el Quality Gate actual sin volver a invocar el LLM"
+    )
+    original_verdict: Optional[EvalVerdict] = Field(
+        default=None,
+        description="Veredicto original si la traza importada provenía de un EvalReport previo",
+    )
+    original_score: Optional[float] = Field(
+        default=None,
+        description="Score original si la traza importada provenía de un EvalReport previo",
+    )
+    verdict_changed: bool = Field(
+        default=False,
+        description="True si el Quality Gate actual emitió un veredicto distinto al original",
+    )
+    summary: str = Field(default="", description="Resumen ejecutivo del Replay Offline")

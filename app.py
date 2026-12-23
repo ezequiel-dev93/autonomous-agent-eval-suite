@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 
@@ -28,6 +29,7 @@ from src.infrastructure.planners.cloud_planner import CloudReActPlanner
 from src.infrastructure.planners.deterministic_planner import DeterministicReActPlanner
 from src.infrastructure.tools.enterprise_sandbox import EnterpriseToolSandbox
 from src.use_cases.compare_benchmarks import CompareBenchmarksUseCase
+from src.use_cases.replay_trace import ReplayTraceUseCase
 from src.use_cases.run_agent_with_eval import RunAgentWithEvalUseCase
 from src.use_cases.run_benchmark_suite import (
     DEFAULT_GOLDEN_DATASET,
@@ -62,6 +64,9 @@ if "benchmark_result" not in st.session_state:
 
 if "benchmark_baseline" not in st.session_state:
     st.session_state.benchmark_baseline = None
+
+if "last_replay_result" not in st.session_state:
+    st.session_state.last_replay_result = None
 
 if "quick_task" not in st.session_state:
     st.session_state.quick_task = ""
@@ -374,6 +379,7 @@ runner = RunAgentWithEvalUseCase(
     max_steps=max_steps,
 )
 benchmark_uc = RunBenchmarkSuiteUseCase(runner=runner)
+replay_uc = ReplayTraceUseCase(judge=judge)
 
 st.title("🤖⚖️ Autonomous Agent Harness & AI Evaluation Studio")
 st.markdown(
@@ -381,10 +387,11 @@ st.markdown(
     "con **Auditoría Cuantitativa en Tiempo Real (`LLM-as-a-Judge & Guardrails`)** para garantizar **0% de alucinaciones** en producción."
 )
 
-tab_live, tab_bench = st.tabs(
+tab_live, tab_bench, tab_replay = st.tabs(
     [
         "🕵️‍♂️ Modo 1: Live Agent Harness + Juez en Tiempo Real",
         "📊 Modo 2: Suite de Evaluación CI/CD (Golden Dataset Benchmark)",
+        "🔁 Modo 3: Trace Replay & OpenTelemetry Offline ($0)",
     ]
 )
 
@@ -579,6 +586,24 @@ with tab_live:
                     st.progress(float(m.score))
                     st.caption(m.reason)
 
+        st.divider()
+        exp_c1, exp_c2 = st.columns(2)
+        exp_c1.download_button(
+            "📥 Exportar Traza para Replay Offline (.jsonl)",
+            data=ReplayTraceUseCase.export_jsonl([report]),
+            file_name=f"trace_{traj.trace_id[:12]}.jsonl",
+            mime="application/x-ndjson",
+            use_container_width=True,
+        )
+        otel_bundle = ReplayTraceUseCase.export_opentelemetry_spans(report)
+        exp_c2.download_button(
+            "📡 Exportar Spans OpenTelemetry (.otel.json)",
+            data=json.dumps(otel_bundle, indent=2, ensure_ascii=False),
+            file_name=f"otel_{traj.trace_id[:12]}.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+
 with tab_bench:
     st.subheader("📊 Suite de Certificación CI/CD (Golden Dataset Benchmark)")
     st.markdown(
@@ -711,11 +736,88 @@ with tab_bench:
                 if rep.next_action_recommendation:
                     st.info(f"🧭 **Acción recomendada:** {rep.next_action_recommendation}")
 
-        # Exportar Reporte Markdown para GitHub Actions / Auditoría
+        # Exportar Reporte Markdown y JSONL para GitHub Actions / Auditoría
         cert_md = RunBenchmarkSuiteUseCase.render_markdown(bench) + comparison_md
-        st.download_button(
+        dl_c1, dl_c2 = st.columns(2)
+        dl_c1.download_button(
             "📥 Descargar Certificado de Auditoría CI/CD (.md)",
             data=cert_md,
             file_name="eval_certification_report.md",
             mime="text/markdown",
+            use_container_width=True,
+        )
+        dl_c2.download_button(
+            "📡 Descargar Trazas Completas de la Suite (.jsonl)",
+            data=ReplayTraceUseCase.export_jsonl([item.eval_report for item in bench.results]),
+            file_name="golden_suite_traces.jsonl",
+            mime="application/x-ndjson",
+            use_container_width=True,
+        )
+
+with tab_replay:
+    st.subheader("🔁 Trace Replay & Re-Auditoría Offline ($0 Costo · Sin llamar al LLM)")
+    st.markdown(
+        "Sube cualquier traza guardada (`EvalReport` o `AgentTrajectory` en `.json` / `.jsonl`) "
+        "para re-evaluarla con el Quality Gate actual (v3.2) e inspeccionar sus spans **OpenTelemetry (OTLP/JSON)**."
+    )
+
+    rep_c1, rep_c2 = st.columns([2, 1.2])
+    uploaded_trace = rep_c1.file_uploader(
+        "Subir traza exportada (.json o .jsonl):",
+        type=["json", "jsonl"],
+        key="trace_replay_uploader",
+    )
+    if rep_c2.button(
+        "⚡ Probar Replay Demo (Fuga USD→COP)",
+        use_container_width=True,
+        help="Simula una traza de producción que un juez viejo aprobó como PASS, pero el Gate v3.2 bloquea por UNIT_MISMATCH.",
+    ):
+        demo_report = runner.execute(
+            "¿Cuánto cuesta la cirugía LASIK bilateral y qué requisitos prequirúrgicos obligatorios tiene?",
+            config=ExecutionConfig(hallucination_mode=HallucinationMode.UNIT_MISMATCH),
+        )
+        legacy_payload = demo_report.model_dump(mode="json")
+        legacy_payload["verdict"] = "PASS"
+        legacy_payload["overall_score"] = 0.99
+        st.session_state.last_replay_result = replay_uc.replay_from_json(
+            json.dumps(legacy_payload, ensure_ascii=False)
+        )
+
+    if uploaded_trace is not None:
+        try:
+            raw_trace = uploaded_trace.read().decode("utf-8")
+            st.session_state.last_replay_result = replay_uc.replay_from_json(raw_trace)
+        except Exception as exc:
+            st.error(f"❌ No se pudo parsear la traza: {exc}")
+
+    replay_res = st.session_state.last_replay_result
+    if replay_res is not None:
+        rep_out = replay_res.replayed_report
+        if replay_res.verdict_changed:
+            st.warning(replay_res.summary)
+        elif rep_out.verdict == EvalVerdict.PASS:
+            st.success(replay_res.summary)
+        else:
+            st.error(replay_res.summary)
+
+        rk1, rk2, rk3, rk4 = st.columns(4)
+        rk1.metric("🆔 Trace ID", replay_res.trace_id[:12] + "...")
+        rk2.metric(
+            "📜 Veredicto Original",
+            replay_res.original_verdict.value if replay_res.original_verdict else "N/A (Externa)",
+        )
+        rk3.metric("⚖️ Veredicto Re-Evaluado", f"{rep_out.verdict.value} ({rep_out.overall_score * 100:.0f}%)")
+        rk4.metric("🧭 Failure Layer", rep_out.failure_layer.value)
+
+        if rep_out.next_action_recommendation:
+            st.info(f"🔧 **Acción recomendada:** {rep_out.next_action_recommendation}")
+
+        otel_replay = ReplayTraceUseCase.export_opentelemetry_spans(rep_out)
+        with st.expander("📡 Vista Previa de Spans OpenTelemetry (OTLP/JSON)", expanded=False):
+            st.json(otel_replay)
+        st.download_button(
+            "📡 Descargar Spans OpenTelemetry del Replay (.otel.json)",
+            data=json.dumps(otel_replay, indent=2, ensure_ascii=False),
+            file_name=f"otel_replay_{replay_res.trace_id[:12]}.json",
+            mime="application/json",
         )
