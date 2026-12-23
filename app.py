@@ -27,6 +27,9 @@ from src.infrastructure.judges.cloud_judge import CloudEvalJudge
 from src.infrastructure.judges.deterministic_judge import DeterministicEvalJudge
 from src.infrastructure.planners.cloud_planner import CloudReActPlanner
 from src.infrastructure.planners.deterministic_planner import DeterministicReActPlanner
+from src.infrastructure.planners.openai_compatible_planner import (
+    OpenAICompatibleReActPlanner,
+)
 from src.infrastructure.tools.enterprise_sandbox import EnterpriseToolSandbox
 from src.use_cases.compare_benchmarks import CompareBenchmarksUseCase
 from src.use_cases.replay_trace import ReplayTraceUseCase
@@ -35,6 +38,7 @@ from src.use_cases.run_benchmark_suite import (
     DEFAULT_GOLDEN_DATASET,
     RunBenchmarkSuiteUseCase,
 )
+from src.use_cases.run_model_arena import ArenaCandidateEntry, RunModelArenaUseCase
 
 st.set_page_config(
     page_title="Agent Harness & AI Eval Studio",
@@ -67,6 +71,9 @@ if "benchmark_baseline" not in st.session_state:
 
 if "last_replay_result" not in st.session_state:
     st.session_state.last_replay_result = None
+
+if "last_arena_report" not in st.session_state:
+    st.session_state.last_arena_report = None
 
 if "quick_task" not in st.session_state:
     st.session_state.quick_task = ""
@@ -387,11 +394,12 @@ st.markdown(
     "con **Auditoría Cuantitativa en Tiempo Real (`LLM-as-a-Judge & Guardrails`)** para garantizar **0% de alucinaciones** en producción."
 )
 
-tab_live, tab_bench, tab_replay = st.tabs(
+tab_live, tab_bench, tab_replay, tab_arena = st.tabs(
     [
         "🕵️‍♂️ Modo 1: Live Agent Harness + Juez en Tiempo Real",
         "📊 Modo 2: Suite de Evaluación CI/CD (Golden Dataset Benchmark)",
         "🔁 Modo 3: Trace Replay & OpenTelemetry Offline ($0)",
+        "⚔️ Modo 4: Arena A/B Multi-Modelo",
     ]
 )
 
@@ -820,4 +828,155 @@ with tab_replay:
             data=json.dumps(otel_replay, indent=2, ensure_ascii=False),
             file_name=f"otel_replay_{replay_res.trace_id[:12]}.json",
             mime="application/json",
+        )
+
+
+def _build_arena_planner(
+    profile: str,
+    api_key_value: str,
+    model_name: str,
+    base_url: str,
+) -> IAgentPlanner:
+    if profile == "🔬 Red-Team Unit Mismatch ($0)":
+        return DeterministicReActPlanner(hallucination_mode=HallucinationMode.UNIT_MISMATCH)
+    if profile == "🚨 Red-Team Alucinación Numérica ($0)":
+        return DeterministicReActPlanner(simulate_hallucination=True)
+    if profile == "🔑 Gemini 2.5 Flash (BYOK)":
+        return CloudReActPlanner(api_key=api_key_value)
+    if profile == "🤖 OpenAI-Compatible (BYOK)":
+        return OpenAICompatibleReActPlanner(
+            api_key=api_key_value,
+            model_name=model_name or "gpt-4o-mini",
+            base_url=base_url or "https://api.openai.com/v1/chat/completions",
+        )
+    return DeterministicReActPlanner()
+
+
+with tab_arena:
+    st.subheader("⚔️ Arena A/B Multi-Modelo sobre el Golden Dataset (14 Casos)")
+    st.markdown(
+        "Enfrenta dos candidatos lado a lado (perfiles deterministas a **$0** o modelos en vivo **Gemini vs OpenAI-Compatible / Groq / OpenRouter / Ollama**) "
+        "bajo el mismo **Quality Gate Hexagonal** para medir Pass Rate, Faithfulness, Fugas de Unidad, Latencia y Costo."
+    )
+
+    arena_profiles = [
+        "⚡ Determinista Producción ($0)",
+        "🔬 Red-Team Unit Mismatch ($0)",
+        "🚨 Red-Team Alucinación Numérica ($0)",
+        "🔑 Gemini 2.5 Flash (BYOK)",
+        "🤖 OpenAI-Compatible (BYOK)",
+    ]
+
+    col_a, col_b = st.columns(2, gap="large")
+    with col_a:
+        st.markdown("### 🅰️ Candidato A")
+        prof_a = st.selectbox("Perfil / Modelo A:", arena_profiles, index=0, key="arena_prof_a")
+        label_a = st.text_input("Etiqueta A:", value=prof_a, key="arena_label_a")
+        key_a = st.session_state.harness_api_key if "Gemini" in prof_a else ""
+        model_a = "gpt-4o-mini"
+        url_a = "https://api.openai.com/v1/chat/completions"
+        if "BYOK" in prof_a:
+            key_a = st.text_input(
+                "API Key Candidato A (efímera):",
+                value=key_a,
+                type="password",
+                key="arena_key_a",
+            ).strip()
+        if "OpenAI-Compatible" in prof_a:
+            model_a = st.text_input("Model ID A:", value="gpt-4o-mini", key="arena_model_a").strip()
+            url_a = st.text_input("Base URL A:", value=url_a, key="arena_url_a").strip()
+
+    with col_b:
+        st.markdown("### 🅱️ Candidato B")
+        prof_b = st.selectbox("Perfil / Modelo B:", arena_profiles, index=1, key="arena_prof_b")
+        label_b = st.text_input("Etiqueta B:", value=prof_b, key="arena_label_b")
+        key_b = st.session_state.harness_api_key if "Gemini" in prof_b else ""
+        model_b = "gpt-4o-mini"
+        url_b = "https://api.openai.com/v1/chat/completions"
+        if "BYOK" in prof_b:
+            key_b = st.text_input(
+                "API Key Candidato B (efímera):",
+                value=key_b,
+                type="password",
+                key="arena_key_b",
+            ).strip()
+        if "OpenAI-Compatible" in prof_b:
+            model_b = st.text_input("Model ID B:", value="gpt-4o-mini", key="arena_model_b").strip()
+            url_b = st.text_input("Base URL B:", value=url_b, key="arena_url_b").strip()
+
+    if st.button("⚔️ Ejecutar Duelo A/B en Golden Dataset (14 Casos)", type="primary", use_container_width=True):
+        arena_judge = DeterministicEvalJudge()
+        runner_a = RunAgentWithEvalUseCase(
+            sandbox=EnterpriseToolSandbox(user_documents=st.session_state.harness_user_docs),
+            planner=_build_arena_planner(prof_a, key_a, model_a, url_a),
+            judge=arena_judge,
+            max_steps=max_steps,
+        )
+        runner_b = RunAgentWithEvalUseCase(
+            sandbox=EnterpriseToolSandbox(user_documents=st.session_state.harness_user_docs),
+            planner=_build_arena_planner(prof_b, key_b, model_b, url_b),
+            judge=arena_judge,
+            max_steps=max_steps,
+        )
+        st.session_state.last_arena_report = RunModelArenaUseCase().execute(
+            candidate_a=ArenaCandidateEntry(label=label_a or prof_a, runner=runner_a),
+            candidate_b=ArenaCandidateEntry(label=label_b or prof_b, runner=runner_b),
+            dataset=DEFAULT_GOLDEN_DATASET,
+        )
+
+    arena_rep = st.session_state.last_arena_report
+    if arena_rep is not None:
+        if arena_rep.winner_label == "EMPATE":
+            st.info(arena_rep.summary)
+        else:
+            st.success(arena_rep.summary)
+
+        sa = arena_rep.candidate_a.suite_result
+        sb = arena_rep.candidate_b.suite_result
+        ak1, ak2, ak3, ak4, ak5 = st.columns(5)
+        ak1.metric(
+            "🏆 Pass Rate (A vs B)",
+            f"{sa.pass_rate_pct}% vs {sb.pass_rate_pct}%",
+            delta=f"{arena_rep.delta_pass_rate_pct:+.1f}%",
+        )
+        ak2.metric(
+            "🛡️ Faithfulness (A vs B)",
+            f"{sa.avg_faithfulness:.2f} vs {sb.avg_faithfulness:.2f}",
+            delta=f"{arena_rep.delta_faithfulness:+.2f}",
+        )
+        ak3.metric(
+            "🔬 Unit Mismatches (A vs B)",
+            f"{arena_rep.candidate_a.unit_mismatches} vs {arena_rep.candidate_b.unit_mismatches}",
+        )
+        ak4.metric(
+            "⏱️ Latencia Prom. (ms)",
+            f"{sa.avg_latency_ms} vs {sb.avg_latency_ms}",
+            delta=f"{arena_rep.delta_latency_ms:+.2f} ms",
+            delta_color="inverse",
+        )
+        ak5.metric(
+            "💰 Costo Total (USD)",
+            f"${sa.total_cost_usd:.5f} vs ${sb.total_cost_usd:.5f}",
+            delta=f"{arena_rep.delta_cost_usd:+.6f}",
+            delta_color="inverse",
+        )
+
+        arena_rows = [
+            {
+                "Case ID": c.case_id,
+                "Categoría": c.category,
+                f"🅰️ {arena_rep.candidate_a.label}": f"{'✅' if c.candidate_a_passed else '❌'} {c.candidate_a_verdict} ({c.candidate_a_score})",
+                f"🅱️ {arena_rep.candidate_b.label}": f"{'✅' if c.candidate_b_passed else '❌'} {c.candidate_b_verdict} ({c.candidate_b_score})",
+                "Ganador": "🏆 A" if c.winner == "A" else ("🏆 B" if c.winner == "B" else "🤝 TIE"),
+            }
+            for c in arena_rep.case_comparisons
+        ]
+        st.dataframe(arena_rows, use_container_width=True, hide_index=True)
+
+        st.download_button(
+            "📥 Descargar Reporte Arena A/B (.md)",
+            data=RunModelArenaUseCase.render_markdown(arena_rep),
+            file_name="arena_ab_scoreboard.md",
+            mime="text/markdown",
+            use_container_width=True,
         )

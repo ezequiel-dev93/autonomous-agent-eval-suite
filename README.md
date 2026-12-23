@@ -4,7 +4,7 @@
 [![Python](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-Streamlit%20Eval%20Studio-red.svg)](https://agent-harness-evals-ezequiel.streamlit.app/)
 [![Architecture](https://img.shields.io/badge/Architecture-Hexagonal-green.svg)](docs/architecture.md)
-[![Quality Gate](https://img.shields.io/badge/Tests-46%2F46%20Passing%20(E2E%20%2B%20SOLID)-success.svg)](tests/)
+[![Quality Gate](https://img.shields.io/badge/Tests-49%2F49%20Passing%20(E2E%20%2B%20SOLID)-success.svg)](tests/)
 [![License](https://img.shields.io/badge/License-Proprietary%20%7C%20All%20Rights%20Reserved-critical.svg)](LICENSE)
 
 > 🚀 **Pruébalo en vivo en tu navegador ($0 costo o con tu propia API Key):** [**https://agent-harness-evals-ezequiel.streamlit.app/**](https://agent-harness-evals-ezequiel.streamlit.app/)

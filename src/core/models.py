@@ -572,3 +572,41 @@ class TraceReplayResult(BaseModel):
         description="True si el Quality Gate actual emitió un veredicto distinto al original",
     )
     summary: str = Field(default="", description="Resumen ejecutivo del Replay Offline")
+
+
+class ArenaCandidateSummary(BaseModel):
+    """Resumen cuantitativo de un modelo o perfil evaluado en la Arena A/B (v3.3)."""
+
+    label: str
+    suite_result: BenchmarkSuiteResult
+    unit_mismatches: int = 0
+    stale_failures: int = 0
+    conflict_failures: int = 0
+
+
+class ArenaCaseComparison(BaseModel):
+    """Comparación caso por caso entre Candidato A y Candidato B en la Arena A/B."""
+
+    case_id: str
+    category: str
+    candidate_a_passed: bool
+    candidate_b_passed: bool
+    candidate_a_verdict: str
+    candidate_b_verdict: str
+    candidate_a_score: float
+    candidate_b_score: float
+    winner: str = Field(description="'A', 'B' o 'TIE'")
+
+
+class ArenaComparisonReport(BaseModel):
+    """Reporte consolidado de comparación A/B entre dos modelos/agentes sobre el Golden Dataset."""
+
+    candidate_a: ArenaCandidateSummary
+    candidate_b: ArenaCandidateSummary
+    winner_label: str
+    delta_pass_rate_pct: float
+    delta_faithfulness: float
+    delta_latency_ms: float
+    delta_cost_usd: float
+    case_comparisons: List[ArenaCaseComparison] = Field(default_factory=list)
+    summary: str = ""
