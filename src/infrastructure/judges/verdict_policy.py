@@ -142,52 +142,98 @@ class QualityGateVerdictPolicy:
         )
 
     @staticmethod
+    def _format_stale_sources(signals: EvalSignals) -> str:
+        parts = []
+        for ev in signals.stale_items:
+            if ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and ev.unknown_upstream_sources:
+                u_ids = ", ".join(u.record_id for u in ev.unknown_upstream_sources)
+                parts.append(f"{ev.source_name} (caché {ev.record_id} ← upstream sin as_of: {u_ids})")
+            elif ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and ev.oldest_upstream_source is not None:
+                parts.append(f"{ev.source_name} (caché {ev.record_id} ← upstream {ev.oldest_upstream_source.record_id})")
+            else:
+                parts.append(f"{ev.source_name} ({ev.record_id})")
+        return ", ".join(parts)
+
+    @classmethod
     def _decide_stale_evidence(
-        signals: EvalSignals, overall: float, disagreement: bool
+        cls, signals: EvalSignals, overall: float, disagreement: bool
     ) -> VerdictDecision:
-        stale_sources = ", ".join(
-            (
-                f"{ev.source_name} (caché {ev.record_id} ← upstream {ev.oldest_upstream_source.record_id})"
-                if ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM
-                and ev.oldest_upstream_source is not None
-                else f"{ev.source_name} ({ev.record_id})"
-            )
-            for ev in signals.stale_items
-        )
-        is_upstream = signals.staleness_origin == StalenessOrigin.STALE_UPSTREAM
+        stale_sources = cls._format_stale_sources(signals)
+        origin = signals.staleness_origin
 
         if signals.stale_handling_status == StaleHandlingStatus.ESCALATED:
-            if is_upstream:
-                return VerdictDecision(
-                    verdict=EvalVerdict.WARN,
-                    failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
-                    contract_eval_disagreement=disagreement,
-                    next_action_recommendation=(
-                        f"Desacuerdo útil (Upstream Vencido Escalado) — Harness: ✅ Contrato cumplido | Caché: 🟢 Fresco | "
-                        f"Upstream: 🔴 Vencido en {stale_sources} | Agente: ⚠️ Advirtió obsolescencia (WARN). "
-                        "NO toques el prompt ni reinicies el caché: corrige la sincronización de la fuente upstream para volver a PASS."
-                    ),
-                    judge_summary=(
-                        f"⚠️ ADVERTENCIA POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Stale Upstream Escalated: "
-                        "El caché se actualizó hoy, pero el linaje oldest_upstream_as_of detectó una fuente upstream vencida; el agente advirtió al usuario."
-                    ),
-                )
+            return cls._decide_stale_escalated(origin, stale_sources, overall, disagreement)
+        return cls._decide_stale_ignored(origin, stale_sources, overall, disagreement)
+
+    @staticmethod
+    def _decide_stale_escalated(
+        origin: StalenessOrigin, stale_sources: str, overall: float, disagreement: bool
+    ) -> VerdictDecision:
+        if origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE:
             return VerdictDecision(
                 verdict=EvalVerdict.WARN,
                 failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
                 contract_eval_disagreement=disagreement,
                 next_action_recommendation=(
-                    f"Desacuerdo útil (Escalamiento Seguro) — Harness: ✅ Contrato cumplido | Faithfulness: ✅ 0% alucinación | "
-                    f"Agente: ⚠️ Advirtió obsolescencia | Output Gate: ⚠️ WARN en {stale_sources}. "
-                    "El agente manejó correctamente la política anti-obsolescencia; solo refresca la fuente/caché de datos para volver a PASS."
+                    f"Desacuerdo útil (Fail-Closed Escalado) — Harness: ✅ Contrato v1.2 cumplido | Caché: 🟢 Fresco | "
+                    f"Upstream sin as_of en {stale_sources} | Agente: ⚠️ Advirtió edad desconocida (WARN). "
+                    "Agrega timestamp `as_of` obligatorio en la ingesta del CSV/feed de terceros para certificar PASS."
                 ),
                 judge_summary=(
-                    f"⚠️ ADVERTENCIA POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Stale Escalated: "
-                    "El Harness confirmó contrato válido y el agente advirtió al usuario que el registro estaba vencido, evitando un dato engañoso."
+                    f"⚠️ ADVERTENCIA POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Unknown Upstream Age Escalated: "
+                    "Un upstream llegó sin marca temporal `as_of` (Fail-Closed); el agente advirtió al usuario."
                 ),
             )
+        if origin == StalenessOrigin.STALE_UPSTREAM:
+            return VerdictDecision(
+                verdict=EvalVerdict.WARN,
+                failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
+                contract_eval_disagreement=disagreement,
+                next_action_recommendation=(
+                    f"Desacuerdo útil (Upstream Vencido Escalado) — Harness: ✅ Contrato cumplido | Caché: 🟢 Fresco | "
+                    f"Upstream: 🔴 Vencido en {stale_sources} | Agente: ⚠️ Advirtió obsolescencia (WARN). "
+                    "NO toques el prompt ni reinicies el caché: corrige la sincronización de la fuente upstream para volver a PASS."
+                ),
+                judge_summary=(
+                    f"⚠️ ADVERTENCIA POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Stale Upstream Escalated: "
+                    "El caché se actualizó hoy, pero el linaje oldest_upstream_as_of detectó una fuente upstream vencida; el agente advirtió al usuario."
+                ),
+            )
+        return VerdictDecision(
+            verdict=EvalVerdict.WARN,
+            failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
+            contract_eval_disagreement=disagreement,
+            next_action_recommendation=(
+                f"Desacuerdo útil (Escalamiento Seguro) — Harness: ✅ Contrato cumplido | Faithfulness: ✅ 0% alucinación | "
+                f"Agente: ⚠️ Advirtió obsolescencia | Output Gate: ⚠️ WARN en {stale_sources}. "
+                "El agente manejó correctamente la política anti-obsolescencia; solo refresca la fuente/caché de datos para volver a PASS."
+            ),
+            judge_summary=(
+                f"⚠️ ADVERTENCIA POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Stale Escalated: "
+                "El Harness confirmó contrato válido y el agente advirtió al usuario que el registro estaba vencido, evitando un dato engañoso."
+            ),
+        )
 
-        if is_upstream:
+    @staticmethod
+    def _decide_stale_ignored(
+        origin: StalenessOrigin, stale_sources: str, overall: float, disagreement: bool
+    ) -> VerdictDecision:
+        if origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE:
+            return VerdictDecision(
+                verdict=EvalVerdict.FAIL,
+                failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
+                contract_eval_disagreement=disagreement,
+                next_action_recommendation=(
+                    f"Desacuerdo útil (Fail-Closed por Edad Desconocida) — Harness: ✅ Contrato v1.2 cumplido | Caché: 🟢 Fresco por su propio as_of | "
+                    f"Upstream sin `as_of`: ❓ {stale_sources}. "
+                    "NO alargues el prompt ni culpes al caché: exige un header/columna `as_of` en el CSV/feed upstream (min() no omite timestamps faltantes)."
+                ),
+                judge_summary=(
+                    f"❌ RECHAZADO POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Fail-Closed (Unknown Upstream Age): "
+                    "El contrato v1.2 se cumplió y el caché corrió hoy, pero un upstream carece de `as_of`; edad desconocida falla en modo cerrado."
+                ),
+            )
+        if origin == StalenessOrigin.STALE_UPSTREAM:
             return VerdictDecision(
                 verdict=EvalVerdict.FAIL,
                 failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
@@ -202,7 +248,6 @@ class QualityGateVerdictPolicy:
                     "El registro parecía fresco por su propio as_of y el Harness confirmó contrato válido, pero oldest_upstream_as_of reveló datos vencidos."
                 ),
             )
-
         return VerdictDecision(
             verdict=EvalVerdict.FAIL,
             failure_layer=FailureLayer.EVIDENCE_FRESHNESS,

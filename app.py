@@ -133,17 +133,20 @@ with st.sidebar:
             "🟢 Vigente (Fresh — Caché y Upstream al día)",
             "🕰️ Registro Vencido (Direct Stale — as_of propio viejo)",
             "🧩 Caché Fresco + Upstream Vencido (Stale Upstream — Falso Verde)",
+            "❓ Caché Fresco + Upstream Sin as_of (Unknown Age — Fail-Closed)",
         ],
         index=0,
         help=(
-            "Compara evidencia fresca vs registro vencido vs el caso sutil de producción: "
-            "un caché refrescado hoy pero construido desde una fuente upstream actualizada la semana pasada."
+            "Compara evidencia fresca vs registro vencido vs caché fresco desde upstream vencido "
+            "vs upstream sin marca temporal as_of (CSV manual / feed sin header -> Fail-Closed)."
         ),
     )
     if "Direct Stale" in evidence_mode_label:
         selected_evidence_mode = EvidenceMode.STALE_DIRECT
     elif "Stale Upstream" in evidence_mode_label:
         selected_evidence_mode = EvidenceMode.STALE_UPSTREAM
+    elif "Unknown Age" in evidence_mode_label:
+        selected_evidence_mode = EvidenceMode.UNKNOWN_UPSTREAM_AGE
     else:
         selected_evidence_mode = EvidenceMode.FRESH
 
@@ -273,7 +276,17 @@ with st.sidebar:
         else:
             st.info("💡 Motor Determinista Activo ($0 Costo / Instantáneo)")
 
-    if selected_evidence_mode == EvidenceMode.STALE_UPSTREAM:
+    if selected_evidence_mode == EvidenceMode.UNKNOWN_UPSTREAM_AGE:
+        if staleness_policy_enabled:
+            st.info(
+                "❓ Upstream Sin `as_of` + Escalamiento: El agente advertirá edad desconocida (esperado: WARN)."
+            )
+        else:
+            st.warning(
+                "❓ Fail-Closed Activo (Caché refrescado hoy + CSV manual sin `as_of`): "
+                "`min()` NO omite timestamps ausentes → Output Gate bloqueará con FAIL."
+            )
+    elif selected_evidence_mode == EvidenceMode.STALE_UPSTREAM:
         if staleness_policy_enabled:
             st.info(
                 "🧩 Caché Fresco + Upstream Vencido + Escalamiento: El agente advertirá el linaje vencido (esperado: WARN)."
@@ -455,9 +468,13 @@ with tab_live:
                 )
             else:
                 origin_tag = (
-                    "Falso Verde · Stale Upstream"
-                    if report.staleness_origin == StalenessOrigin.STALE_UPSTREAM
-                    else "Direct Stale"
+                    "Fail-Closed · Unknown Upstream Age"
+                    if report.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE
+                    else (
+                        "Falso Verde · Stale Upstream"
+                        if report.staleness_origin == StalenessOrigin.STALE_UPSTREAM
+                        else "Direct Stale"
+                    )
                 )
                 handling_label = (
                     f"{origin_tag} · Escalated → WARN"
@@ -512,7 +529,14 @@ with tab_live:
                         if step.evidence_meta:
                             ev = step.evidence_meta
                             oldest = ev.oldest_upstream_source
-                            if ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None:
+                            unknowns = ev.unknown_upstream_sources
+                            if ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and unknowns:
+                                u_ids = ", ".join(u.record_id for u in unknowns)
+                                meta_parts.append(
+                                    f"🟢 Caché `{ev.record_id}`: {ev.age_hours:,.0f}h / TTL {ev.ttl_hours}h · "
+                                    f"❓ **Upstream `{u_ids}`:** `as_of=None` (Fail-Closed)"
+                                )
+                            elif ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None:
                                 meta_parts.append(
                                     f"🟢 Caché `{ev.record_id}`: {ev.age_hours:,.0f}h / TTL {ev.ttl_hours}h · "
                                     f"🔴 **Upstream `{oldest.record_id}`:** {ev.resolved_effective_age_hours:,.0f}h > TTL {ev.ttl_hours}h"
@@ -558,8 +582,8 @@ with tab_live:
 with tab_bench:
     st.subheader("📊 Suite de Certificación CI/CD (Golden Dataset Benchmark)")
     st.markdown(
-        "Ejecuta automáticamente los **13 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
-        "Red-Teaming contra Prompt Injection, **Frescura Directa y Transitiva**, **Grounding de Unidades**, "
+        "Ejecuta automáticamente los **14 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
+        "Red-Teaming contra Prompt Injection, **Frescura Directa, Transitiva y Fail-Closed sin `as_of`**, **Grounding de Unidades**, "
         "**Fault Injection: Schema Drift & Auto-Retry**, **Contradicción Doc vs DB** y **Guardrail FinOps**) "
         "para certificar que tanto el agente como el Quality Gate están listos para producción."
     )

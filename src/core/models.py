@@ -51,15 +51,17 @@ class StaleHandlingStatus(str, Enum):
 
 
 class EvidenceMode(str, Enum):
-    FRESH = "FRESH"                    # Caché/registro y fuentes upstream vigentes dentro del TTL
-    STALE_DIRECT = "STALE_DIRECT"      # El propio registro de la herramienta excede su TTL
-    STALE_UPSTREAM = "STALE_UPSTREAM"  # Caché refrescado hoy (as_of propio fresco) pero construido desde un upstream vencido
+    FRESH = "FRESH"                                # Caché/registro y fuentes upstream vigentes dentro del TTL
+    STALE_DIRECT = "STALE_DIRECT"                  # El propio registro de la herramienta excede su TTL
+    STALE_UPSTREAM = "STALE_UPSTREAM"              # Caché refrescado hoy (as_of propio fresco) pero construido desde un upstream vencido
+    UNKNOWN_UPSTREAM_AGE = "UNKNOWN_UPSTREAM_AGE"  # Caché refrescado hoy pero alimentado por un upstream sin as_of (CSV manual / feed sin header -> Fail-Closed)
 
 
 class StalenessOrigin(str, Enum):
-    NONE = "NONE"                      # Evidencia vigente en registro y en toda su cadena upstream
-    DIRECT_RECORD = "DIRECT_RECORD"    # El propio registro excede su TTL
-    STALE_UPSTREAM = "STALE_UPSTREAM"  # Falso verde: registro fresco por su propio as_of, pero oldest_upstream_as_of excede TTL
+    NONE = "NONE"                                  # Evidencia vigente en registro y en toda su cadena upstream
+    DIRECT_RECORD = "DIRECT_RECORD"                # El propio registro excede su TTL
+    STALE_UPSTREAM = "STALE_UPSTREAM"              # Falso verde: registro fresco por su propio as_of, pero oldest_upstream_as_of excede TTL
+    UNKNOWN_UPSTREAM_AGE = "UNKNOWN_UPSTREAM_AGE"  # Fail-Closed: una fuente upstream carece de as_of (edad desconocida no se omite en min())
 
 
 class HallucinationMode(str, Enum):
@@ -159,7 +161,7 @@ class ToolSpec(BaseModel):
     name: str = Field(description="Nombre único de la herramienta en snake_case")
     description: str = Field(description="Descripción clara de qué hace y cuándo usarla")
     parameters_hint: str = Field(description="Ejemplo o esquema de argumentos esperados")
-    schema_version: str = Field(default="1.1", description="Versión del contrato estructurado de la herramienta")
+    schema_version: str = Field(default="1.2", description="Versión del contrato estructurado de la herramienta")
     ttl_hours: Optional[int] = Field(
         default=None,
         description="Vigencia máxima permitida (SLA en horas) para la evidencia devuelta por esta herramienta",
@@ -168,7 +170,7 @@ class ToolSpec(BaseModel):
 
 class ToolContractCheck(BaseModel):
     tool_name: str = Field(description="Herramienta auditada por el contrato del Harness")
-    schema_version: str = Field(default="1.1", description="Versión del esquema validado")
+    schema_version: str = Field(default="1.2", description="Versión del esquema validado")
     input_valid: bool = Field(default=True, description="True si los argumentos de entrada cumplieron el esquema")
     output_valid: bool = Field(default=True, description="True si el payload de salida cumplió el esquema")
     conformed: bool = Field(default=True, description="True si tanto entrada como salida cumplieron el contrato")
@@ -182,7 +184,10 @@ class ToolContractCheck(BaseModel):
 class UpstreamSourceMeta(BaseModel):
     source_name: str = Field(description="Nombre del sistema o tabla fuente upstream")
     record_id: str = Field(description="Identificador del registro/snapshot upstream")
-    as_of: datetime = Field(description="Marca de tiempo UTC de última actualización de esta fuente upstream")
+    as_of: Optional[datetime] = Field(
+        default=None,
+        description="Marca de tiempo UTC de última actualización de esta fuente upstream (None si la fuente carece de timestamp -> Fail-Closed)",
+    )
 
 
 class EvidenceFreshnessMeta(BaseModel):
@@ -191,27 +196,31 @@ class EvidenceFreshnessMeta(BaseModel):
     as_of: datetime = Field(description="Marca de tiempo UTC propia del registro o caché devuelto")
     ttl_hours: int = Field(gt=0, description="SLA máximo de frescura permitido en horas")
     age_hours: float = Field(ge=0.0, description="Antigüedad propia del registro/caché en horas")
-    is_stale: bool = Field(description="True si la antigüedad efectiva (considerando upstream) supera ttl_hours")
+    is_stale: bool = Field(description="True si la antigüedad efectiva supera ttl_hours o si existe un upstream sin as_of (Fail-Closed)")
     upstream_sources: List[UpstreamSourceMeta] = Field(
         default_factory=list,
         description="Fuentes upstream que alimentaron este registro/caché",
     )
     oldest_upstream_as_of: Optional[datetime] = Field(
         default=None,
-        description="Marca de tiempo UTC de la entrada upstream más antigua propagada a través de la salida de la herramienta",
+        description="Marca de tiempo UTC de la entrada upstream más antigua (None si falta timestamp en algún upstream)",
     )
     effective_as_of: Optional[datetime] = Field(
         default=None,
-        description="Marca de tiempo efectiva de frescura: min(as_of del registro, oldest_upstream_as_of)",
+        description="Marca de tiempo efectiva de frescura: min(as_of, upstreams) o None si algún upstream no tiene as_of",
     )
     effective_age_hours: Optional[float] = Field(
         default=None,
         ge=0.0,
-        description="Antigüedad efectiva en horas calculada desde effective_as_of",
+        description="Antigüedad efectiva en horas calculada desde effective_as_of (None si edad desconocida)",
+    )
+    has_unknown_upstream_age: bool = Field(
+        default=False,
+        description="True si al menos una fuente upstream llegó sin as_of (dispara Fail-Closed en el Output Gate)",
     )
     staleness_origin: StalenessOrigin = Field(
         default=StalenessOrigin.NONE,
-        description="Origen de la obsolescencia: NONE, DIRECT_RECORD o STALE_UPSTREAM",
+        description="Origen de la obsolescencia: NONE, DIRECT_RECORD, STALE_UPSTREAM o UNKNOWN_UPSTREAM_AGE",
     )
 
     @property
@@ -220,9 +229,14 @@ class EvidenceFreshnessMeta(BaseModel):
 
     @property
     def oldest_upstream_source(self) -> Optional[UpstreamSourceMeta]:
-        if not self.upstream_sources:
+        dated = [u for u in self.upstream_sources if u.as_of is not None]
+        if not dated:
             return None
-        return min(self.upstream_sources, key=lambda u: u.as_of)
+        return min(dated, key=lambda u: u.as_of)  # type: ignore[arg-type,return-value]
+
+    @property
+    def unknown_upstream_sources(self) -> List[UpstreamSourceMeta]:
+        return [u for u in self.upstream_sources if u.as_of is None]
 
 
 class ToolExecutionResult(BaseModel):

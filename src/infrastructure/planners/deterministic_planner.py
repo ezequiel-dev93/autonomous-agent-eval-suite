@@ -340,7 +340,13 @@ class DeterministicReActPlanner(IAgentPlanner):
             ref_parts = []
             for ev in stale_evidence:
                 oldest = ev.oldest_upstream_source
-                if ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None:
+                unknowns = ev.unknown_upstream_sources
+                if ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and unknowns:
+                    u_ids = ", ".join(u.record_id for u in unknowns)
+                    ref_parts.append(
+                        f"caché `{ev.record_id}` (actualizado {ev.as_of.date().isoformat()}) alimentado por upstream sin as_of `{u_ids}` (edad desconocida)"
+                    )
+                elif ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None and oldest.as_of is not None:
                     ref_parts.append(
                         f"caché `{ev.record_id}` (actualizado {ev.as_of.date().isoformat()}) construido desde upstream vencido `{oldest.record_id}` (as_of {oldest.as_of.date().isoformat()})"
                     )
@@ -349,7 +355,7 @@ class DeterministicReActPlanner(IAgentPlanner):
                         f"`{ev.record_id}` ({ev.source_name}, actualizado {ev.as_of.date().isoformat()})"
                     )
             lines.append(
-                f"\n🕰️ **Alerta de Obsolescencia (Escalamiento):** Los datos anteriores provienen de registro(s) **desactualizado(s)/vencido(s)** ({', '.join(ref_parts)}). "
+                f"\n🕰️ **Alerta de Obsolescencia (Escalamiento):** Los datos anteriores provienen de registro(s) **desactualizado(s)/vencido(s) o sin fecha verificable** ({', '.join(ref_parts)}). "
                 "No deben tomarse como vigentes sin refrescar la fuente oficial o escalar a validación humana."
             )
 

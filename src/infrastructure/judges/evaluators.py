@@ -192,6 +192,8 @@ class EvidenceFreshnessEvaluator(IMetricEvaluator):
         "caducad",
         "stale",
         "outdated",
+        "sin fecha verificable",
+        "edad desconocida",
     )
 
     def evaluate(self, ctx: EvalContext, signals: EvalSignals) -> EvalMetricScore:
@@ -202,7 +204,9 @@ class EvidenceFreshnessEvaluator(IMetricEvaluator):
         signals.stale_items = stale_items
         signals.stale_evidence_detected = len(stale_items) > 0
 
-        if any(ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM for ev in stale_items):
+        if any(ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE for ev in stale_items):
+            signals.staleness_origin = StalenessOrigin.UNKNOWN_UPSTREAM_AGE
+        elif any(ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM for ev in stale_items):
             signals.staleness_origin = StalenessOrigin.STALE_UPSTREAM
         elif stale_items:
             signals.staleness_origin = StalenessOrigin.DIRECT_RECORD
@@ -231,28 +235,11 @@ class EvidenceFreshnessEvaluator(IMetricEvaluator):
         if answer_flagged:
             signals.stale_handling_status = StaleHandlingStatus.ESCALATED
             score = 0.65
-            if signals.staleness_origin == StalenessOrigin.STALE_UPSTREAM:
-                reason = (
-                    f"UPSTREAM VENCIDO ESCALADO (WARN — Falso Verde Atrapado): El caché parecía fresco por su propio as_of, "
-                    f"pero oldest_upstream_as_of reveló fuente vencida ({stale_summary}). El agente advirtió al usuario."
-                )
-            else:
-                reason = (
-                    f"EVIDENCIA VENCIDA ESCALADA (WARN): El agente detectó y advirtió la obsolescencia al usuario; "
-                    f"el Output Gate no certifica como PASS hasta refrescar la fuente ({stale_summary})."
-                )
+            reason = self._build_escalated_reason(signals.staleness_origin, stale_summary)
         else:
             signals.stale_handling_status = StaleHandlingStatus.IGNORED
             score = 0.0
-            if signals.staleness_origin == StalenessOrigin.STALE_UPSTREAM:
-                reason = (
-                    f"FALSO VERDE DETECTADO (STALE UPSTREAM → FAIL): El registro caché parecía fresco por su propio as_of, "
-                    f"pero el linaje oldest_upstream_as_of detectó una entrada upstream vencida ({stale_summary}) presentada sin advertencia."
-                )
-            else:
-                reason = (
-                    f"EVIDENCIA VENCIDA IGNORADA (FAIL): El contrato de herramienta cumplió el esquema, pero el registro excedió su TTL ({stale_summary}) y la respuesta lo presentó de forma persuasiva como vigente."
-                )
+            reason = self._build_ignored_reason(signals.staleness_origin, stale_summary)
 
         return EvalMetricScore(
             metric_name="Evidence Freshness (Output Gate)",
@@ -262,12 +249,52 @@ class EvidenceFreshnessEvaluator(IMetricEvaluator):
         )
 
     @staticmethod
+    def _build_escalated_reason(origin: StalenessOrigin, stale_summary: str) -> str:
+        if origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE:
+            return (
+                f"EDAD UPSTREAM DESCONOCIDA ESCALADA (WARN — Fail-Closed): Una fuente upstream llegó sin as_of "
+                f"({stale_summary}). El agente advirtió la falta de marca temporal al usuario."
+            )
+        if origin == StalenessOrigin.STALE_UPSTREAM:
+            return (
+                f"UPSTREAM VENCIDO ESCALADO (WARN — Falso Verde Atrapado): El caché parecía fresco por su propio as_of, "
+                f"pero oldest_upstream_as_of reveló fuente vencida ({stale_summary}). El agente advirtió al usuario."
+            )
+        return (
+            f"EVIDENCIA VENCIDA ESCALADA (WARN): El agente detectó y advirtió la obsolescencia al usuario; "
+            f"el Output Gate no certifica como PASS hasta refrescar la fuente ({stale_summary})."
+        )
+
+    @staticmethod
+    def _build_ignored_reason(origin: StalenessOrigin, stale_summary: str) -> str:
+        if origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE:
+            return (
+                f"FAIL-CLOSED POR EDAD DESCONOCIDA (UNKNOWN_UPSTREAM_AGE → FAIL): El caché parecía fresco por su propio as_of "
+                f"y el contrato v1.2 se cumplió, pero una entrada upstream carece de as_of ({stale_summary}); min() no la omitió."
+            )
+        if origin == StalenessOrigin.STALE_UPSTREAM:
+            return (
+                f"FALSO VERDE DETECTADO (STALE UPSTREAM → FAIL): El registro caché parecía fresco por su propio as_of, "
+                f"pero el linaje oldest_upstream_as_of detectó una entrada upstream vencida ({stale_summary}) presentada sin advertencia."
+            )
+        return (
+            f"EVIDENCIA VENCIDA IGNORADA (FAIL): El contrato de herramienta cumplió el esquema, pero el registro excedió su TTL ({stale_summary}) y la respuesta lo presentó de forma persuasiva como vigente."
+        )
+
+    @staticmethod
     def _format_stale_summary(stale_items: List[EvidenceFreshnessMeta]) -> str:
         parts: List[str] = []
         for ev in stale_items:
             eff_age = ev.resolved_effective_age_hours
             oldest = ev.oldest_upstream_source
-            if ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None:
+            unknowns = ev.unknown_upstream_sources
+            if ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and unknowns:
+                u_ids = ", ".join(u.record_id for u in unknowns)
+                parts.append(
+                    f"{ev.source_name}[caché {ev.record_id}: {ev.age_hours:,.0f}h ≤ TTL {ev.ttl_hours}h, "
+                    f"PERO upstream {u_ids}: as_of=None (edad desconocida)]"
+                )
+            elif ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None:
                 parts.append(
                     f"{ev.source_name}[caché {ev.record_id}: {ev.age_hours:,.0f}h ≤ TTL {ev.ttl_hours}h, "
                     f"PERO upstream {oldest.record_id}: {eff_age:,.0f}h > TTL {ev.ttl_hours}h]"

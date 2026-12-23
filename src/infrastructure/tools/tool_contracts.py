@@ -19,17 +19,17 @@ from src.core.models import (
 class UpstreamSourcePayload(BaseModel):
     source_name: str
     record_id: str
-    as_of: str
+    as_of: Optional[str] = None
 
 
 class BaseSandboxTool(ABC):
     """
     Patrón Template Method + Command para herramientas del Sandbox (SOLID: SRP + OCP).
-    Valida automáticamente el contrato Pydantic de entrada y salida (v1.1), delegando
+    Valida automáticamente el contrato Pydantic de entrada y salida (v1.2), delegando
     únicamente la lógica de negocio específica a `_run`.
     """
 
-    schema_version: str = "1.1"
+    schema_version: str = "1.2"
     input_schema: type[BaseModel]
     output_schema: type[BaseModel]
 
@@ -176,12 +176,14 @@ class BaseSandboxTool(ABC):
         return corrupted
 
     @staticmethod
-    def serialize_upstreams(upstreams: List[UpstreamSourceMeta]) -> List[Dict[str, str]]:
+    def serialize_upstreams(
+        upstreams: List[UpstreamSourceMeta],
+    ) -> List[Dict[str, Optional[str]]]:
         return [
             {
                 "source_name": u.source_name,
                 "record_id": u.record_id,
-                "as_of": u.as_of.isoformat(),
+                "as_of": u.as_of.isoformat() if u.as_of is not None else None,
             }
             for u in upstreams
         ]
@@ -198,17 +200,29 @@ class BaseSandboxTool(ABC):
         record_age_hours = round(
             max(0.0, (now - record_as_of).total_seconds() / 3600.0), 2
         )
+        unknown_upstreams = [u for u in upstream_sources if u.as_of is None]
+        dated_upstreams = [u for u in upstream_sources if u.as_of is not None]
+        has_unknown_upstream = len(unknown_upstreams) > 0
+
+        # Fail-Closed: si algún upstream carece de as_of, min() NO lo omite silenciosamente.
         oldest_upstream_as_of = (
-            min(u.as_of for u in upstream_sources) if upstream_sources else None
+            min(u.as_of for u in dated_upstreams)  # type: ignore[type-var]
+            if (dated_upstreams and not has_unknown_upstream)
+            else None
         )
-        effective_as_of = (
-            min(record_as_of, oldest_upstream_as_of)
-            if oldest_upstream_as_of is not None
-            else record_as_of
-        )
-        effective_age_hours = round(
-            max(0.0, (now - effective_as_of).total_seconds() / 3600.0), 2
-        )
+        if has_unknown_upstream:
+            effective_as_of = None
+            effective_age_hours = None
+        else:
+            effective_as_of = (
+                min(record_as_of, oldest_upstream_as_of)
+                if oldest_upstream_as_of is not None
+                else record_as_of
+            )
+            effective_age_hours = round(
+                max(0.0, (now - effective_as_of).total_seconds() / 3600.0), 2
+            )
+
         record_stale = record_age_hours > ttl_hours
         upstream_stale = (
             oldest_upstream_as_of is not None
@@ -218,6 +232,8 @@ class BaseSandboxTool(ABC):
             origin = StalenessOrigin.DIRECT_RECORD
         elif upstream_stale:
             origin = StalenessOrigin.STALE_UPSTREAM
+        elif has_unknown_upstream:
+            origin = StalenessOrigin.UNKNOWN_UPSTREAM_AGE
         else:
             origin = StalenessOrigin.NONE
 
@@ -227,10 +243,11 @@ class BaseSandboxTool(ABC):
             as_of=record_as_of,
             ttl_hours=ttl_hours,
             age_hours=record_age_hours,
-            is_stale=record_stale or upstream_stale,
+            is_stale=record_stale or upstream_stale or has_unknown_upstream,
             upstream_sources=upstream_sources,
             oldest_upstream_as_of=oldest_upstream_as_of,
             effective_as_of=effective_as_of,
             effective_age_hours=effective_age_hours,
+            has_unknown_upstream_age=has_unknown_upstream,
             staleness_origin=origin,
         )

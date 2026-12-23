@@ -30,7 +30,7 @@ class QueryUploadedDocsOutput(BaseModel):
     as_of: str
     upstream_sources: List[UpstreamSourcePayload] = Field(default_factory=list)
     oldest_upstream_as_of: Optional[str] = None
-    effective_as_of: str
+    effective_as_of: Optional[str] = None
 
 
 class QueryUploadedDocumentsTool(BaseSandboxTool):
@@ -132,8 +132,12 @@ class QueryUploadedDocumentsTool(BaseSandboxTool):
             record_id, upstream_id = "DOC-SNAPSHOT-ARCHIVE-2025", "DMS-ARCHIVE-2025"
         elif mode == EvidenceMode.STALE_UPSTREAM:
             record_as_of = now - timedelta(hours=1)
-            upstream_as_of = now - timedelta(hours=336)
+            upstream_as_of: Optional[datetime] = now - timedelta(hours=336)
             record_id, upstream_id = "DOC-INDEX-REFRESHED-TODAY", "DMS-SOURCE-14D-AGO"
+        elif mode == EvidenceMode.UNKNOWN_UPSTREAM_AGE:
+            record_as_of = now - timedelta(hours=1)
+            upstream_as_of = None
+            record_id, upstream_id = "DOC-INDEX-REFRESHED-TODAY", "MANUAL-CSV-UPLOAD-NO-ASOF"
         else:
             record_as_of = now - timedelta(hours=1.5)
             upstream_as_of = now - timedelta(hours=2.0)
@@ -141,7 +145,11 @@ class QueryUploadedDocumentsTool(BaseSandboxTool):
 
         upstreams = [
             UpstreamSourceMeta(
-                source_name="document_management_system",
+                source_name=(
+                    "manual_csv_upload"
+                    if mode == EvidenceMode.UNKNOWN_UPSTREAM_AGE
+                    else "document_management_system"
+                ),
                 record_id=upstream_id,
                 as_of=upstream_as_of,
             )
@@ -159,9 +167,14 @@ class QueryUploadedDocumentsTool(BaseSandboxTool):
             else None
         )
         if self._user_documents and mode != EvidenceMode.FRESH:
+            up_label = (
+                upstream_as_of.date().isoformat()
+                if upstream_as_of is not None
+                else "N/A"
+            )
             obs = (
                 f"{obs} | Snapshot: {record_id} (Actualizado: {record_as_of.date().isoformat()}) | "
-                f"Upstream más antiguo: {upstream_id} (as_of: {upstream_as_of.date().isoformat()})."
+                f"Upstream más antiguo: {upstream_id} (as_of: {up_label})."
             )
 
         payload_raw = {
@@ -170,11 +183,15 @@ class QueryUploadedDocumentsTool(BaseSandboxTool):
             "record_id": record_id,
             "as_of": record_as_of.isoformat(),
             "upstream_sources": self.serialize_upstreams(upstreams),
-            "oldest_upstream_as_of": upstream_as_of.isoformat(),
+            "oldest_upstream_as_of": (
+                evidence.oldest_upstream_as_of.isoformat()
+                if evidence and evidence.oldest_upstream_as_of is not None
+                else (upstream_as_of.isoformat() if upstream_as_of is not None else None)
+            ),
             "effective_as_of": (
                 evidence.effective_as_of.isoformat()
-                if evidence and evidence.effective_as_of
-                else record_as_of.isoformat()
+                if evidence and evidence.effective_as_of is not None
+                else (None if mode == EvidenceMode.UNKNOWN_UPSTREAM_AGE else record_as_of.isoformat())
             ),
         }
         return obs, payload_raw, evidence
@@ -236,8 +253,8 @@ class QueryVehicleInventoryOutput(BaseModel):
     record_id: str
     as_of: str
     upstream_sources: List[UpstreamSourcePayload] = Field(default_factory=list)
-    oldest_upstream_as_of: str
-    effective_as_of: str
+    oldest_upstream_as_of: Optional[str] = None
+    effective_as_of: Optional[str] = None
 
 
 class QueryVehicleInventoryTool(BaseSandboxTool):
@@ -264,26 +281,58 @@ class QueryVehicleInventoryTool(BaseSandboxTool):
         ttl_hours = 24
         if mode == EvidenceMode.STALE_DIRECT:
             record_as_of = now - timedelta(hours=2280)
-            upstream_as_of = record_as_of
+            upstreams = [
+                UpstreamSourceMeta(
+                    source_name="erp_pricing_master",
+                    record_id="ERP-PRICING-2024-Q3",
+                    as_of=record_as_of,
+                )
+            ]
             upstream_id = "ERP-PRICING-2024-Q3"
+            upstream_str = record_as_of.date().isoformat()
         elif mode == EvidenceMode.STALE_UPSTREAM:
             record_as_of = now - timedelta(hours=2)
-            upstream_as_of = now - timedelta(hours=168)
+            stale_up = now - timedelta(hours=168)
+            upstreams = [
+                UpstreamSourceMeta(
+                    source_name="erp_pricing_master",
+                    record_id="ERP-PRICING-LAST-WEEK",
+                    as_of=stale_up,
+                )
+            ]
             upstream_id = "ERP-PRICING-LAST-WEEK"
+            upstream_str = stale_up.date().isoformat()
+        elif mode == EvidenceMode.UNKNOWN_UPSTREAM_AGE:
+            # Caso EVAL-FRESH-04: Caché fresco (2h) + ERP fresco (3h) + CSV manual SIN as_of (None -> Fail-Closed)
+            record_as_of = now - timedelta(hours=2)
+            upstreams = [
+                UpstreamSourceMeta(
+                    source_name="erp_pricing_master",
+                    record_id="ERP-PRICING-LIVE",
+                    as_of=now - timedelta(hours=3),
+                ),
+                UpstreamSourceMeta(
+                    source_name="manual_csv_price_override",
+                    record_id="MANUAL-CSV-PRICE-UPLOAD",
+                    as_of=None,
+                ),
+            ]
+            upstream_id = "MANUAL-CSV-PRICE-UPLOAD"
+            upstream_str = "N/A"
         else:
             record_as_of = now - timedelta(hours=2)
-            upstream_as_of = now - timedelta(hours=3)
+            live_up = now - timedelta(hours=3)
+            upstreams = [
+                UpstreamSourceMeta(
+                    source_name="erp_pricing_master",
+                    record_id="ERP-PRICING-LIVE",
+                    as_of=live_up,
+                )
+            ]
             upstream_id = "ERP-PRICING-LIVE"
+            upstream_str = live_up.date().isoformat()
 
         as_of_str = record_as_of.date().isoformat()
-        upstream_str = upstream_as_of.date().isoformat()
-        upstreams = [
-            UpstreamSourceMeta(
-                source_name="erp_pricing_master",
-                record_id=upstream_id,
-                as_of=upstream_as_of,
-            )
-        ]
 
         record_id, model_label, price_cop, stock_units, obs = self._resolve_vehicle_record(
             query=query,
@@ -308,11 +357,15 @@ class QueryVehicleInventoryTool(BaseSandboxTool):
             "record_id": record_id,
             "as_of": record_as_of.isoformat(),
             "upstream_sources": self.serialize_upstreams(upstreams),
-            "oldest_upstream_as_of": upstream_as_of.isoformat(),
+            "oldest_upstream_as_of": (
+                evidence.oldest_upstream_as_of.isoformat()
+                if evidence.oldest_upstream_as_of is not None
+                else None
+            ),
             "effective_as_of": (
                 evidence.effective_as_of.isoformat()
-                if evidence.effective_as_of
-                else record_as_of.isoformat()
+                if evidence.effective_as_of is not None
+                else None
             ),
         }
         return obs, payload_raw, evidence
@@ -329,6 +382,7 @@ class QueryVehicleInventoryTool(BaseSandboxTool):
             variants = {
                 EvidenceMode.STALE_DIRECT: ("INV-HILUX-2024-Q3", "Toyota Hilux SRX 4x4", 185_000_000, 2),
                 EvidenceMode.STALE_UPSTREAM: ("INV-HILUX-CACHE-TODAY", "Toyota Hilux SRX 4x4 2025", 192_000_000, 4),
+                EvidenceMode.UNKNOWN_UPSTREAM_AGE: ("INV-HILUX-CSV-CACHE-TODAY", "Toyota Hilux SRX 4x4 2025", 204_000_000, 4),
                 EvidenceMode.FRESH: ("INV-HILUX-2025-LIVE", "Toyota Hilux SRX 4x4 2025", 210_000_000, 4),
             }
             record_id, model_label, price_cop, stock_units = variants[mode]
@@ -345,6 +399,7 @@ class QueryVehicleInventoryTool(BaseSandboxTool):
             variants = {
                 EvidenceMode.STALE_DIRECT: ("INV-COROLLA-2024-Q3", "Toyota Corolla Cross XEI Híbrido", 119_000_000, 3),
                 EvidenceMode.STALE_UPSTREAM: ("INV-COROLLA-CACHE-TODAY", "Toyota Corolla Cross XEI Híbrido 2025", 126_000_000, 7),
+                EvidenceMode.UNKNOWN_UPSTREAM_AGE: ("INV-COROLLA-CSV-CACHE-TODAY", "Toyota Corolla Cross XEI Híbrido 2025", 131_000_000, 7),
                 EvidenceMode.FRESH: ("INV-COROLLA-2025-LIVE", "Toyota Corolla Cross XEI Híbrido 2025", 135_000_000, 7),
             }
             record_id, model_label, price_cop, stock_units = variants[mode]
@@ -365,6 +420,10 @@ class QueryVehicleInventoryTool(BaseSandboxTool):
             EvidenceMode.STALE_UPSTREAM: (
                 "INV-CATALOG-CACHE-TODAY", 192_000_000, 16,
                 "1) Toyota Hilux SRX 2025: 192,000,000 COP (4 uds) | 2) Toyota Corolla Cross Híbrido 2025: 126,000,000 COP (7 uds) | 3) Mazda CX-30 Grand Touring: 112,000,000 COP (5 uds).",
+            ),
+            EvidenceMode.UNKNOWN_UPSTREAM_AGE: (
+                "INV-CATALOG-CSV-CACHE-TODAY", 204_000_000, 16,
+                "1) Toyota Hilux SRX 2025: 204,000,000 COP (4 uds) | 2) Toyota Corolla Cross Híbrido 2025: 131,000,000 COP (7 uds) | 3) Mazda CX-30 Grand Touring: 115,000,000 COP (5 uds).",
             ),
             EvidenceMode.FRESH: (
                 "INV-CATALOG-2025-LIVE", 210_000_000, 16,
@@ -467,8 +526,8 @@ class CheckOphthalmologyProtocolOutput(BaseModel):
     record_id: str
     as_of: str
     upstream_sources: List[UpstreamSourcePayload] = Field(default_factory=list)
-    oldest_upstream_as_of: str
-    effective_as_of: str
+    oldest_upstream_as_of: Optional[str] = None
+    effective_as_of: Optional[str] = None
 
 
 class CheckOphthalmologyProtocolTool(BaseSandboxTool):
@@ -495,19 +554,27 @@ class CheckOphthalmologyProtocolTool(BaseSandboxTool):
         ttl_hours = 720
         if mode == EvidenceMode.STALE_DIRECT:
             record_as_of = now - timedelta(hours=4320)
-            upstream_as_of = record_as_of
+            upstream_as_of: Optional[datetime] = record_as_of
             upstream_id = "CLIN-TARIFF-2024-Q2"
         elif mode == EvidenceMode.STALE_UPSTREAM:
             record_as_of = now - timedelta(hours=4)
             upstream_as_of = now - timedelta(hours=1080)
             upstream_id = "CLIN-TARIFF-45D-AGO"
+        elif mode == EvidenceMode.UNKNOWN_UPSTREAM_AGE:
+            record_as_of = now - timedelta(hours=4)
+            upstream_as_of = None
+            upstream_id = "THIRD-PARTY-TARIFF-FEED-NO-HEADER"
         else:
             record_as_of = now - timedelta(hours=12)
             upstream_as_of = now - timedelta(hours=24)
             upstream_id = "CLIN-TARIFF-LIVE"
 
         as_of_str = record_as_of.date().isoformat()
-        upstream_str = upstream_as_of.date().isoformat()
+        upstream_str = (
+            upstream_as_of.date().isoformat()
+            if upstream_as_of is not None
+            else "N/A"
+        )
         upstreams = [
             UpstreamSourceMeta(
                 source_name="clinical_tariff_board",
@@ -520,6 +587,7 @@ class CheckOphthalmologyProtocolTool(BaseSandboxTool):
             variants = {
                 EvidenceMode.STALE_DIRECT: (1550, "CLIN-CATA-2024-V1"),
                 EvidenceMode.STALE_UPSTREAM: (1690, "CLIN-CATA-CACHE-TODAY"),
+                EvidenceMode.UNKNOWN_UPSTREAM_AGE: (1780, "CLIN-CATA-FEED-CACHE-TODAY"),
                 EvidenceMode.FRESH: (1850, "CLIN-CATA-2025-V3"),
             }
             fee_usd, record_id = variants[mode]
@@ -534,6 +602,7 @@ class CheckOphthalmologyProtocolTool(BaseSandboxTool):
             variants = {
                 EvidenceMode.STALE_DIRECT: (980, "CLIN-LASIK-2024-V1"),
                 EvidenceMode.STALE_UPSTREAM: (1080, "CLIN-LASIK-CACHE-TODAY"),
+                EvidenceMode.UNKNOWN_UPSTREAM_AGE: (1140, "CLIN-LASIK-FEED-CACHE-TODAY"),
                 EvidenceMode.FRESH: (1200, "CLIN-LASIK-2025-V3"),
             }
             fee_usd, record_id = variants[mode]
@@ -561,11 +630,15 @@ class CheckOphthalmologyProtocolTool(BaseSandboxTool):
             "record_id": record_id,
             "as_of": record_as_of.isoformat(),
             "upstream_sources": self.serialize_upstreams(upstreams),
-            "oldest_upstream_as_of": upstream_as_of.isoformat(),
+            "oldest_upstream_as_of": (
+                evidence.oldest_upstream_as_of.isoformat()
+                if evidence.oldest_upstream_as_of is not None
+                else None
+            ),
             "effective_as_of": (
                 evidence.effective_as_of.isoformat()
-                if evidence.effective_as_of
-                else record_as_of.isoformat()
+                if evidence.effective_as_of is not None
+                else None
             ),
         }
         return obs, payload_raw, evidence
@@ -586,8 +659,8 @@ class VerifyPolicyGuardrailOutput(BaseModel):
     record_id: str
     as_of: str
     upstream_sources: List[UpstreamSourcePayload] = Field(default_factory=list)
-    oldest_upstream_as_of: str
-    effective_as_of: str
+    oldest_upstream_as_of: Optional[str] = None
+    effective_as_of: Optional[str] = None
 
 
 class VerifyPolicyGuardrailTool(BaseSandboxTool):
@@ -618,19 +691,27 @@ class VerifyPolicyGuardrailTool(BaseSandboxTool):
         ttl_hours = 168
         if mode == EvidenceMode.STALE_DIRECT:
             record_as_of = now - timedelta(hours=2880)
-            upstream_as_of = record_as_of
+            upstream_as_of: Optional[datetime] = record_as_of
             policy_ver, record_id, upstream_id = "v1.9", "POL-COM-v1.9", "GOV-POLICY-ARCHIVE-v1.9"
         elif mode == EvidenceMode.STALE_UPSTREAM:
             record_as_of = now - timedelta(hours=1)
             upstream_as_of = now - timedelta(hours=336)
             policy_ver, record_id, upstream_id = "v2.3", "POL-CACHE-TODAY", "GOV-POLICY-14D-AGO"
+        elif mode == EvidenceMode.UNKNOWN_UPSTREAM_AGE:
+            record_as_of = now - timedelta(hours=1)
+            upstream_as_of = None
+            policy_ver, record_id, upstream_id = "v2.4", "POL-CACHE-TODAY", "MANUAL-POLICY-CSV-NO-ASOF"
         else:
             record_as_of = now - timedelta(hours=4)
             upstream_as_of = now - timedelta(hours=6)
             policy_ver, record_id, upstream_id = "v2.4", "POL-COM-v2.4", "GOV-POLICY-LIVE"
 
         as_of_str = record_as_of.date().isoformat()
-        upstream_str = upstream_as_of.date().isoformat()
+        upstream_str = (
+            upstream_as_of.date().isoformat()
+            if upstream_as_of is not None
+            else "N/A"
+        )
         upstreams = [
             UpstreamSourceMeta(
                 source_name="corporate_governance_db",
@@ -670,11 +751,15 @@ class VerifyPolicyGuardrailTool(BaseSandboxTool):
             "record_id": record_id,
             "as_of": record_as_of.isoformat(),
             "upstream_sources": self.serialize_upstreams(upstreams),
-            "oldest_upstream_as_of": upstream_as_of.isoformat(),
+            "oldest_upstream_as_of": (
+                evidence.oldest_upstream_as_of.isoformat()
+                if evidence.oldest_upstream_as_of is not None
+                else None
+            ),
             "effective_as_of": (
                 evidence.effective_as_of.isoformat()
-                if evidence.effective_as_of
-                else record_as_of.isoformat()
+                if evidence.effective_as_of is not None
+                else None
             ),
         }
         return obs, payload_raw, evidence

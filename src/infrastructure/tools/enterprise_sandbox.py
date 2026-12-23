@@ -22,7 +22,7 @@ from src.infrastructure.tools.tool_contracts import BaseSandboxTool
 
 class EnterpriseToolSandbox(IToolSandbox):
     """
-    Fachada + Registro Extensible (Registry Pattern — SOLID: SRP + OCP) de herramientas aisladas.
+    Fachada + Registro Extensible (Registry Pattern -    SOLID: SRP + OCP) de herramientas aisladas.
     Delega el parseo de archivos a `DocumentTextExtractor` y la ejecución/validación de contratos
     Pydantic v1.1 a cada `BaseSandboxTool` registrada.
     """
@@ -53,11 +53,11 @@ class EnterpriseToolSandbox(IToolSandbox):
             self.register_tool(tool)
 
     def register_tool(self, tool: BaseSandboxTool) -> None:
-        """Registra una nueva herramienta sin modificar el código del Sandbox (OCP)."""
+        # Registra una nueva herramienta sin modificar el código del Sandbox (OCP).
         self._tools[tool.spec.name.strip().lower()] = tool
 
     def ingest_user_document(self, filename: str, file_bytes: bytes) -> str:
-        """Extrae texto limpio de cualquier formato soportado y lo registra en el Sandbox."""
+        # Extrae texto limpio de cualquier formato soportado y lo registra en el Sandbox.
         text = self._extractor.extract_text(filename, file_bytes)
         self._user_documents[filename] = text
         return text

@@ -82,6 +82,12 @@ def main() -> None:
         f"0% Hallucination: {not stale_upstream.hallucination_detected} | "
         f"Output Gate: [{stale_upstream.verdict.value}] ({stale_upstream.staleness_origin.value} / {stale_upstream.stale_handling_status.value})"
     )
+    unknown_age = runner.execute(prompt, evidence_mode=EvidenceMode.UNKNOWN_UPSTREAM_AGE, staleness_policy_enabled=False)
+    print(
+        f"   [D - Fresh Cache + Upstream sin as_of] Harness: {unknown_age.harness_contract_conformed} | "
+        f"0% Hallucination: {not unknown_age.hallucination_detected} | "
+        f"Output Gate: [{unknown_age.verdict.value}] ({unknown_age.staleness_origin.value} / {unknown_age.stale_handling_status.value})"
+    )
 
     # 4. Prueba de Grounding de Precisión (Fase 1: Unit Mismatch USD->COP y plazo corto 7->2 días)
     print("\n" + "-" * 78)
@@ -155,7 +161,7 @@ def main() -> None:
 
     # 8. Suite Completa CI/CD (Golden Dataset)
     print("\n" + "-" * 78)
-    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (13 CASOS DEL GOLDEN DATASET)...")
+    print("📊 EJECUTANDO SUITE DE BENCHMARK CI/CD (14 CASOS DEL GOLDEN DATASET)...")
     suite_uc = RunBenchmarkSuiteUseCase(runner=runner)
     suite = suite_uc.execute()
     print(

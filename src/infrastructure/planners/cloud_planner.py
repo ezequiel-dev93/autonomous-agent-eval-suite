@@ -128,7 +128,14 @@ class CloudReActPlanner(IAgentPlanner):
                 if effective_policy and s.evidence_meta and s.evidence_meta.is_stale:
                     ev = s.evidence_meta
                     oldest = ev.oldest_upstream_source
-                    if ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None:
+                    unknowns = ev.unknown_upstream_sources
+                    if ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and unknowns:
+                        u_ids = ", ".join(u.record_id for u in unknowns)
+                        stale_tag = (
+                            f" [ALERTA EDAD DESCONOCIDA (FAIL-CLOSED): caché {ev.record_id} fresco pero upstream "
+                            f"{u_ids} carece de marca temporal as_of]"
+                        )
+                    elif ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and oldest is not None and oldest.as_of is not None:
                         stale_tag = (
                             f" [ALERTA UPSTREAM VENCIDO: caché {ev.record_id} fresco pero upstream {oldest.record_id} "
                             f"con as_of {oldest.as_of.date().isoformat()} excede TTL {ev.ttl_hours}h]"
