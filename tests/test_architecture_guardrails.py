@@ -110,6 +110,7 @@ class TestArchitectureAndSolidGuardrails(unittest.TestCase):
             "src.infrastructure",
             "src.use_cases",
             "streamlit",
+            "fastapi",
             "google.generativeai",
         )
         core_dir = os.path.join(SRC_ROOT, "core")
@@ -122,7 +123,12 @@ class TestArchitectureAndSolidGuardrails(unittest.TestCase):
                     )
 
     def test_use_cases_depend_only_on_core_ports_and_models_dip(self) -> None:
-        forbidden_prefixes = ("src.infrastructure", "streamlit", "google.generativeai")
+        forbidden_prefixes = (
+            "src.infrastructure",
+            "streamlit",
+            "fastapi",
+            "google.generativeai",
+        )
         uc_dir = os.path.join(SRC_ROOT, "use_cases")
         for fpath in _iter_python_files(uc_dir):
             for mod in _imported_modules(fpath):

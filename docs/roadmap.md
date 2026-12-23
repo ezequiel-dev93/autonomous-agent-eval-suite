@@ -26,6 +26,10 @@
 | **Fase 3** | Fault Injection & Resiliencia del Harness (`Schema Drift` & `Retries`) | Prueba recuperación ante timeouts y contratos rotos en producción | `[x] Completado` |
 | **Fase 4** | Detector de Contradicción entre Fuentes (`Evidence Conflict Gate`) | Evita *cherry-picking* silencioso cuando 2 fuentes discrepan | `[x] Completado` |
 | **Fase 5** | Eficiencia de Ejecución, Idempotencia y Guardrails FinOps | Controla llamadas duplicadas, presupuestos de costo y latencia SLA | `[x] Completado` |
+| **v3.1** | Refactoring SOLID Cero Deuda (`ToolExecutionOptions` + Planner modular) | 0 ERRORs y 0 WARNINGs en auditoría AST/SOLID | `[x] Completado` |
+| **v3.2** | Trace Replay Offline (`$0`) + Exportación OpenTelemetry (OTLP/JSON) | Re-auditoría histórica sin costo de LLM + spans W3C | `[x] Completado` |
+| **v3.3** | Arena A/B Multi-Modelo + `OpenAICompatibleReActPlanner` | Duelo comparativo sobre Golden Dataset (14 casos) sin dependencias extra | `[x] Completado` |
+| **v4.0** | Quality Gate REST API (FastAPI) + SDK Instalable (`pyproject.toml`) | Endpoints `/health`, `/v1/evaluate`, `/v1/replay`, `/v1/benchmark` + Auth `X-API-Key` | `[x] Completado` |
 
 ---
 

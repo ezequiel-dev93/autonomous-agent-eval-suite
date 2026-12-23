@@ -4,7 +4,7 @@
 [![Python](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-Streamlit%20Eval%20Studio-red.svg)](https://agent-harness-evals-ezequiel.streamlit.app/)
 [![Architecture](https://img.shields.io/badge/Architecture-Hexagonal-green.svg)](docs/architecture.md)
-[![Quality Gate](https://img.shields.io/badge/Tests-49%2F49%20Passing%20(E2E%20%2B%20SOLID)-success.svg)](tests/)
+[![Quality Gate](https://img.shields.io/badge/Tests-55%2F55%20Passing%20(E2E%20%2B%20SOLID)-success.svg)](tests/)
 [![License](https://img.shields.io/badge/License-Proprietary%20%7C%20All%20Rights%20Reserved-critical.svg)](LICENSE)
 
 > 🚀 **Pruébalo en vivo en tu navegador ($0 costo o con tu propia API Key):** [**https://agent-harness-evals-ezequiel.streamlit.app/**](https://agent-harness-evals-ezequiel.streamlit.app/)
@@ -100,6 +100,15 @@ python scripts/test_harness_evals_live.py
 ### 3. Abrir *"Agent Harness & AI Eval Studio"* en Streamlit
 ```bash
 python -m streamlit run app.py
+```
+
+### 4. Instalar como Paquete SDK & Levantar la Quality Gate REST API (FastAPI v4.0)
+```bash
+pip install -e ".[api]"
+uvicorn src.infrastructure.api.quality_gate_api:app --reload
+# Swagger / OpenAPI UI en http://127.0.0.1:8000/docs
+# Endpoints: GET /health | POST /v1/evaluate | POST /v1/replay | POST /v1/benchmark
+# Opcional: export QUALITY_GATE_API_KEY="tu-secreto" para exigir header X-API-Key
 ```
 
 ---
