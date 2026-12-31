@@ -56,6 +56,8 @@ class EvidenceMode(str, Enum):
     STALE_DIRECT = "STALE_DIRECT"                  # El propio registro de la herramienta excede su TTL
     STALE_UPSTREAM = "STALE_UPSTREAM"              # Caché refrescado hoy (as_of propio fresco) pero construido desde un upstream vencido
     UNKNOWN_UPSTREAM_AGE = "UNKNOWN_UPSTREAM_AGE"  # Caché refrescado hoy pero alimentado por un upstream sin as_of (CSV manual / feed sin header -> Fail-Closed)
+    FUTURE_SKEW_ALLOWED = "FUTURE_SKEW_ALLOWED"    # Desfase menor de reloj dentro de la tolerancia permitida (ej. +30s <= 60s -> PASS)
+    FUTURE_DATED = "FUTURE_DATED"                  # Timestamp adelantado fuera de tolerancia (ej. +5h por timezone erróneo en CSV -> Fail-Closed)
 
 
 class StalenessOrigin(str, Enum):
@@ -63,6 +65,7 @@ class StalenessOrigin(str, Enum):
     DIRECT_RECORD = "DIRECT_RECORD"                # El propio registro excede su TTL
     STALE_UPSTREAM = "STALE_UPSTREAM"              # Falso verde: registro fresco por su propio as_of, pero oldest_upstream_as_of excede TTL
     UNKNOWN_UPSTREAM_AGE = "UNKNOWN_UPSTREAM_AGE"  # Fail-Closed: una fuente upstream carece de as_of (edad desconocida no se omite en min())
+    FUTURE_DATED = "FUTURE_DATED"                  # Fail-Closed: as_of propio o de un upstream está en el futuro por encima de max_future_skew_seconds
 
 
 class HallucinationMode(str, Enum):
@@ -231,9 +234,19 @@ class EvidenceFreshnessMeta(BaseModel):
         default=False,
         description="True si al menos una fuente upstream llegó sin as_of (dispara Fail-Closed en el Output Gate)",
     )
+    future_skew_seconds: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="Segundos adelantados respecto al reloj de evaluación (now) si as_of o un upstream está en el futuro",
+    )
+    max_future_skew_seconds: int = Field(
+        default=60,
+        ge=0,
+        description="Tolerancia máxima permitida de clock skew hacia el futuro en segundos (default: 60s)",
+    )
     staleness_origin: StalenessOrigin = Field(
         default=StalenessOrigin.NONE,
-        description="Origen de la obsolescencia: NONE, DIRECT_RECORD, STALE_UPSTREAM o UNKNOWN_UPSTREAM_AGE",
+        description="Origen de la obsolescencia: NONE, DIRECT_RECORD, STALE_UPSTREAM, UNKNOWN_UPSTREAM_AGE o FUTURE_DATED",
     )
 
     @property

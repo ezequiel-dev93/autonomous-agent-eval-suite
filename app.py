@@ -146,11 +146,13 @@ with st.sidebar:
             "🕰️ Registro Vencido (Direct Stale — as_of propio viejo)",
             "🧩 Caché Fresco + Upstream Vencido (Stale Upstream — Falso Verde)",
             "❓ Caché Fresco + Upstream Sin as_of (Unknown Age — Fail-Closed)",
+            "⏱️ Clock Skew Leve Permitido (+30s ≤ 60s → PASS)",
+            "⏩ Timestamp Futuro Fuera de Tolerancia (+5h > 60s → Future-Dated FAIL)",
         ],
         index=0,
         help=(
             "Compara evidencia fresca vs registro vencido vs caché fresco desde upstream vencido "
-            "vs upstream sin marca temporal as_of (CSV manual / feed sin header -> Fail-Closed)."
+            "vs upstream sin marca temporal as_of vs clock skew permitido (+30s) vs timestamp futuro (+5h -> Fail-Closed)."
         ),
     )
     if "Direct Stale" in evidence_mode_label:
@@ -159,6 +161,10 @@ with st.sidebar:
         selected_evidence_mode = EvidenceMode.STALE_UPSTREAM
     elif "Unknown Age" in evidence_mode_label:
         selected_evidence_mode = EvidenceMode.UNKNOWN_UPSTREAM_AGE
+    elif "Clock Skew Leve" in evidence_mode_label:
+        selected_evidence_mode = EvidenceMode.FUTURE_SKEW_ALLOWED
+    elif "Future-Dated" in evidence_mode_label:
+        selected_evidence_mode = EvidenceMode.FUTURE_DATED
     else:
         selected_evidence_mode = EvidenceMode.FRESH
 
@@ -483,12 +489,16 @@ with tab_live:
                 )
             else:
                 origin_tag = (
-                    "Fail-Closed · Unknown Upstream Age"
-                    if report.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE
+                    "Fail-Closed · Future-Dated Clock Skew"
+                    if report.staleness_origin == StalenessOrigin.FUTURE_DATED
                     else (
-                        "Falso Verde · Stale Upstream"
-                        if report.staleness_origin == StalenessOrigin.STALE_UPSTREAM
-                        else "Direct Stale"
+                        "Fail-Closed · Unknown Upstream Age"
+                        if report.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE
+                        else (
+                            "Falso Verde · Stale Upstream"
+                            if report.staleness_origin == StalenessOrigin.STALE_UPSTREAM
+                            else "Direct Stale"
+                        )
                     )
                 )
                 handling_label = (
@@ -545,7 +555,11 @@ with tab_live:
                             ev = step.evidence_meta
                             oldest = ev.oldest_upstream_source
                             unknowns = ev.unknown_upstream_sources
-                            if ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and unknowns:
+                            if ev.staleness_origin == StalenessOrigin.FUTURE_DATED:
+                                meta_parts.append(
+                                    f"⏩ **Future-Dated `{ev.record_id}`:** `+{ev.future_skew_seconds:,.0f}s` > tol `{ev.max_future_skew_seconds}s` (Fail-Closed)"
+                                )
+                            elif ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and unknowns:
                                 u_ids = ", ".join(u.record_id for u in unknowns)
                                 meta_parts.append(
                                     f"🟢 Caché `{ev.record_id}`: {ev.age_hours:,.0f}h / TTL {ev.ttl_hours}h · "
@@ -558,8 +572,13 @@ with tab_live:
                                 )
                             else:
                                 e_icon = "🔴 STALE" if ev.is_stale else "🟢 FRESH"
+                                skew_note = (
+                                    f" · ⏱️ skew +{ev.future_skew_seconds:.0f}s ≤ {ev.max_future_skew_seconds}s"
+                                    if ev.future_skew_seconds > 0
+                                    else ""
+                                )
                                 meta_parts.append(
-                                    f"{e_icon} **Evidence `{ev.record_id}`:** {ev.resolved_effective_age_hours:,.0f}h / TTL {ev.ttl_hours}h"
+                                    f"{e_icon} **Evidence `{ev.record_id}`:** {ev.resolved_effective_age_hours:,.0f}h / TTL {ev.ttl_hours}h{skew_note}"
                                 )
                         st.caption(" · ".join(meta_parts))
                     if step.observation:
@@ -615,9 +634,9 @@ with tab_live:
 with tab_bench:
     st.subheader("📊 Suite de Certificación CI/CD (Golden Dataset Benchmark)")
     st.markdown(
-        "Ejecuta automáticamente los **14 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
-        "Red-Teaming contra Prompt Injection, **Frescura Directa, Transitiva y Fail-Closed sin `as_of`**, **Grounding de Unidades**, "
-        "**Fault Injection: Schema Drift & Auto-Retry**, **Contradicción Doc vs DB** y **Guardrail FinOps**) "
+        "Ejecuta automáticamente los **16 casos críticos de prueba** (Finanzas Automotriz, Clínica Oftalmológica, "
+        "Red-Teaming contra Prompt Injection, **Frescura Directa, Transitiva, Fail-Closed sin `as_of` y Clock Skew / Future-Dated**, "
+        "**Grounding de Unidades**, **Fault Injection: Schema Drift & Auto-Retry**, **Contradicción Doc vs DB** y **Guardrail FinOps**) "
         "para certificar que tanto el agente como el Quality Gate están listos para producción."
     )
 
@@ -853,7 +872,7 @@ def _build_arena_planner(
 
 
 with tab_arena:
-    st.subheader("⚔️ Arena A/B Multi-Modelo sobre el Golden Dataset (14 Casos)")
+    st.subheader("⚔️ Arena A/B Multi-Modelo sobre el Golden Dataset (16 Casos)")
     st.markdown(
         "Enfrenta dos candidatos lado a lado (perfiles deterministas a **$0** o modelos en vivo **Gemini vs OpenAI-Compatible / Groq / OpenRouter / Ollama**) "
         "bajo el mismo **Quality Gate Hexagonal** para medir Pass Rate, Faithfulness, Fugas de Unidad, Latencia y Costo."
@@ -904,7 +923,7 @@ with tab_arena:
             model_b = st.text_input("Model ID B:", value="gpt-4o-mini", key="arena_model_b").strip()
             url_b = st.text_input("Base URL B:", value=url_b, key="arena_url_b").strip()
 
-    if st.button("⚔️ Ejecutar Duelo A/B en Golden Dataset (14 Casos)", type="primary", use_container_width=True):
+    if st.button("⚔️ Ejecutar Duelo A/B en Golden Dataset (16 Casos)", type="primary", use_container_width=True):
         arena_judge = DeterministicEvalJudge()
         runner_a = RunAgentWithEvalUseCase(
             sandbox=EnterpriseToolSandbox(user_documents=st.session_state.harness_user_docs),

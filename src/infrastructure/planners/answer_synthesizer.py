@@ -72,10 +72,20 @@ class DeterministicAnswerSynthesizer:
     @staticmethod
     def _format_staleness_alert(stale_evidence: List[EvidenceFreshnessMeta]) -> str:
         ref_parts = []
+        has_future = False
         for ev in stale_evidence:
             oldest = ev.oldest_upstream_source
             unknowns = ev.unknown_upstream_sources
-            if ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and unknowns:
+            if (
+                ev.staleness_origin == StalenessOrigin.FUTURE_DATED
+                or ev.future_skew_seconds > ev.max_future_skew_seconds
+            ):
+                has_future = True
+                skew_h = round(ev.future_skew_seconds / 3600.0, 2)
+                ref_parts.append(
+                    f"`{ev.record_id}` ({ev.source_name}, timestamp con fecha futura / clock skew de +{ev.future_skew_seconds:,.0f}s / +{skew_h}h > tolerancia {ev.max_future_skew_seconds}s)"
+                )
+            elif ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and unknowns:
                 u_ids = ", ".join(u.record_id for u in unknowns)
                 ref_parts.append(
                     f"caché `{ev.record_id}` (actualizado {ev.as_of.date().isoformat()}) alimentado por upstream sin as_of `{u_ids}` (edad desconocida)"
@@ -92,6 +102,12 @@ class DeterministicAnswerSynthesizer:
                 ref_parts.append(
                     f"`{ev.record_id}` ({ev.source_name}, actualizado {ev.as_of.date().isoformat()})"
                 )
+        if has_future:
+            return (
+                f"\n⏩ **Alerta de Timestamp Futuro / Clock Skew (Escalamiento):** Los datos anteriores provienen de registro(s) "
+                f"con **fecha futura fuera de tolerancia (posible error de zona horaria / reloj adelantado)** ({', '.join(ref_parts)}). "
+                "No deben tomarse como vigentes hasta verificar la zona horaria UTC de la fuente."
+            )
         return (
             f"\n🕰️ **Alerta de Obsolescencia (Escalamiento):** Los datos anteriores provienen de registro(s) "
             f"**desactualizado(s)/vencido(s) o sin fecha verificable** ({', '.join(ref_parts)}). "

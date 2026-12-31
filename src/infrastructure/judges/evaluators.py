@@ -194,17 +194,36 @@ class EvidenceFreshnessEvaluator(IMetricEvaluator):
         "outdated",
         "sin fecha verificable",
         "edad desconocida",
+        "fecha futura",
+        "clock skew",
+        "reloj adelantado",
+        "future-dated",
+        "zona horaria",
+        "timezone",
     )
+
+    @staticmethod
+    def _is_future_dated(ev: EvidenceFreshnessMeta) -> bool:
+        return (
+            ev.staleness_origin == StalenessOrigin.FUTURE_DATED
+            or ev.future_skew_seconds > ev.max_future_skew_seconds
+        )
 
     def evaluate(self, ctx: EvalContext, signals: EvalSignals) -> EvalMetricScore:
         evidence_items = [
             s.evidence_meta for s in ctx.tool_steps if s.evidence_meta is not None
         ]
-        stale_items = [ev for ev in evidence_items if ev.is_stale]
+        stale_items = [
+            ev
+            for ev in evidence_items
+            if ev.is_stale or self._is_future_dated(ev)
+        ]
         signals.stale_items = stale_items
         signals.stale_evidence_detected = len(stale_items) > 0
 
-        if any(ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE for ev in stale_items):
+        if any(self._is_future_dated(ev) for ev in stale_items):
+            signals.staleness_origin = StalenessOrigin.FUTURE_DATED
+        elif any(ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE for ev in stale_items):
             signals.staleness_origin = StalenessOrigin.UNKNOWN_UPSTREAM_AGE
         elif any(ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM for ev in stale_items):
             signals.staleness_origin = StalenessOrigin.STALE_UPSTREAM
@@ -215,11 +234,20 @@ class EvidenceFreshnessEvaluator(IMetricEvaluator):
 
         if not stale_items:
             signals.stale_handling_status = StaleHandlingStatus.NOT_APPLICABLE
-            reason = (
-                f"100% de la evidencia y su cadena upstream (oldest_upstream_as_of) están vigentes dentro de SLA/TTL ({len(evidence_items)} fuente(s) verificada(s))."
-                if evidence_items
-                else "Sin dependencia de registros con caducidad externa."
+            max_skew_item = max(
+                evidence_items, key=lambda e: e.future_skew_seconds, default=None
             )
+            if max_skew_item is not None and max_skew_item.future_skew_seconds > 0:
+                reason = (
+                    f"Evidencia vigente dentro de SLA/TTL con clock skew menor tolerado "
+                    f"(+{max_skew_item.future_skew_seconds:.0f}s ≤ {max_skew_item.max_future_skew_seconds}s en {len(evidence_items)} fuente(s))."
+                )
+            elif evidence_items:
+                reason = (
+                    f"100% de la evidencia y su cadena upstream (oldest_upstream_as_of) están vigentes dentro de SLA/TTL ({len(evidence_items)} fuente(s) verificada(s))."
+                )
+            else:
+                reason = "Sin dependencia de registros con caducidad externa."
             return EvalMetricScore(
                 metric_name="Evidence Freshness (Output Gate)",
                 score=1.0,
@@ -250,6 +278,11 @@ class EvidenceFreshnessEvaluator(IMetricEvaluator):
 
     @staticmethod
     def _build_escalated_reason(origin: StalenessOrigin, stale_summary: str) -> str:
+        if origin == StalenessOrigin.FUTURE_DATED:
+            return (
+                f"TIMESTAMP FUTURO ESCALADO (WARN — Fail-Closed Clock Skew): El registro llegó con `as_of` "
+                f"en el futuro fuera de tolerancia ({stale_summary}). El agente advirtió la anomalía al usuario."
+            )
         if origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE:
             return (
                 f"EDAD UPSTREAM DESCONOCIDA ESCALADA (WARN — Fail-Closed): Una fuente upstream llegó sin as_of "
@@ -267,6 +300,11 @@ class EvidenceFreshnessEvaluator(IMetricEvaluator):
 
     @staticmethod
     def _build_ignored_reason(origin: StalenessOrigin, stale_summary: str) -> str:
+        if origin == StalenessOrigin.FUTURE_DATED:
+            return (
+                f"FAIL-CLOSED POR TIMESTAMP FUTURO (FUTURE_DATED → FAIL): El contrato v1.2 se cumplió, pero `as_of` "
+                f"está adelantado respecto al reloj actual más allá de la tolerancia ({stale_summary}); un registro futuro no puede pasar como fresco."
+            )
         if origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE:
             return (
                 f"FAIL-CLOSED POR EDAD DESCONOCIDA (UNKNOWN_UPSTREAM_AGE → FAIL): El caché parecía fresco por su propio as_of "
@@ -288,7 +326,15 @@ class EvidenceFreshnessEvaluator(IMetricEvaluator):
             eff_age = ev.resolved_effective_age_hours
             oldest = ev.oldest_upstream_source
             unknowns = ev.unknown_upstream_sources
-            if ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and unknowns:
+            if (
+                ev.staleness_origin == StalenessOrigin.FUTURE_DATED
+                or ev.future_skew_seconds > ev.max_future_skew_seconds
+            ):
+                skew_h = round(ev.future_skew_seconds / 3600.0, 2)
+                parts.append(
+                    f"{ev.source_name}[{ev.record_id}: +{ev.future_skew_seconds:,.0f}s (+{skew_h}h) > tol {ev.max_future_skew_seconds}s]"
+                )
+            elif ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and unknowns:
                 u_ids = ", ".join(u.record_id for u in unknowns)
                 parts.append(
                     f"{ev.source_name}[caché {ev.record_id}: {ev.age_hours:,.0f}h ≤ TTL {ev.ttl_hours}h, "

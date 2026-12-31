@@ -31,6 +31,7 @@ class BaseSandboxTool(ABC):
     """
 
     schema_version: str = "1.2"
+    default_max_future_skew_seconds: int = 60
     input_schema: type[BaseModel]
     output_schema: type[BaseModel]
 
@@ -191,6 +192,20 @@ class BaseSandboxTool(ABC):
         ]
 
     @staticmethod
+    def compute_future_skew_seconds(
+        record_as_of: datetime,
+        upstream_sources: List[UpstreamSourceMeta],
+        now: datetime,
+    ) -> float:
+        skews = [0.0, (record_as_of - now).total_seconds()]
+        skews.extend(
+            (u.as_of - now).total_seconds()
+            for u in upstream_sources
+            if u.as_of is not None
+        )
+        return round(max(skews), 2)
+
+    @staticmethod
     def build_evidence_meta(
         source_name: str,
         record_id: str,
@@ -199,6 +214,14 @@ class BaseSandboxTool(ABC):
         now: datetime,
         upstream_sources: List[UpstreamSourceMeta],
     ) -> EvidenceFreshnessMeta:
+        max_skew_allowed = BaseSandboxTool.default_max_future_skew_seconds
+        future_skew_seconds = BaseSandboxTool.compute_future_skew_seconds(
+            record_as_of=record_as_of,
+            upstream_sources=upstream_sources,
+            now=now,
+        )
+        is_future_dated = future_skew_seconds > max_skew_allowed
+
         record_age_hours = round(
             max(0.0, (now - record_as_of).total_seconds() / 3600.0), 2
         )
@@ -206,13 +229,14 @@ class BaseSandboxTool(ABC):
         dated_upstreams = [u for u in upstream_sources if u.as_of is not None]
         has_unknown_upstream = len(unknown_upstreams) > 0
 
-        # Fail-Closed: si algún upstream carece de as_of, min() NO lo omite silenciosamente.
+        # Fail-Closed: si algún upstream carece de as_of o hay timestamp futuro fuera de tolerancia,
+        # NO se asume frescura ni se omite silenciosamente en min().
         oldest_upstream_as_of = (
             min(u.as_of for u in dated_upstreams)  # type: ignore[type-var]
             if (dated_upstreams and not has_unknown_upstream)
             else None
         )
-        if has_unknown_upstream:
+        if has_unknown_upstream or is_future_dated:
             effective_as_of = None
             effective_age_hours = None
         else:
@@ -230,7 +254,9 @@ class BaseSandboxTool(ABC):
             oldest_upstream_as_of is not None
             and ((now - oldest_upstream_as_of).total_seconds() / 3600.0) > ttl_hours
         )
-        if record_stale:
+        if is_future_dated:
+            origin = StalenessOrigin.FUTURE_DATED
+        elif record_stale:
             origin = StalenessOrigin.DIRECT_RECORD
         elif upstream_stale:
             origin = StalenessOrigin.STALE_UPSTREAM
@@ -245,11 +271,13 @@ class BaseSandboxTool(ABC):
             as_of=record_as_of,
             ttl_hours=ttl_hours,
             age_hours=record_age_hours,
-            is_stale=record_stale or upstream_stale or has_unknown_upstream,
+            is_stale=record_stale or upstream_stale or has_unknown_upstream or is_future_dated,
             upstream_sources=upstream_sources,
             oldest_upstream_as_of=oldest_upstream_as_of,
             effective_as_of=effective_as_of,
             effective_age_hours=effective_age_hours,
             has_unknown_upstream_age=has_unknown_upstream,
+            future_skew_seconds=future_skew_seconds,
+            max_future_skew_seconds=max_skew_allowed,
             staleness_origin=origin,
         )

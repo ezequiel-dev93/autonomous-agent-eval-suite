@@ -145,7 +145,14 @@ class QualityGateVerdictPolicy:
     def _format_stale_sources(signals: EvalSignals) -> str:
         parts = []
         for ev in signals.stale_items:
-            if ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and ev.unknown_upstream_sources:
+            if (
+                ev.staleness_origin == StalenessOrigin.FUTURE_DATED
+                or ev.future_skew_seconds > ev.max_future_skew_seconds
+            ):
+                parts.append(
+                    f"{ev.source_name} ({ev.record_id}: +{ev.future_skew_seconds:,.0f}s > tol {ev.max_future_skew_seconds}s)"
+                )
+            elif ev.staleness_origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE and ev.unknown_upstream_sources:
                 u_ids = ", ".join(u.record_id for u in ev.unknown_upstream_sources)
                 parts.append(f"{ev.source_name} (caché {ev.record_id} ← upstream sin as_of: {u_ids})")
             elif ev.staleness_origin == StalenessOrigin.STALE_UPSTREAM and ev.oldest_upstream_source is not None:
@@ -169,6 +176,21 @@ class QualityGateVerdictPolicy:
     def _decide_stale_escalated(
         origin: StalenessOrigin, stale_sources: str, overall: float, disagreement: bool
     ) -> VerdictDecision:
+        if origin == StalenessOrigin.FUTURE_DATED:
+            return VerdictDecision(
+                verdict=EvalVerdict.WARN,
+                failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
+                contract_eval_disagreement=disagreement,
+                next_action_recommendation=(
+                    f"Desacuerdo útil (Timestamp Futuro Escalado) — Harness: ✅ Contrato v1.2 cumplido | "
+                    f"Clock Skew fuera de tolerancia en {stale_sources} | Agente: ⚠️ Advirtió fecha futura (WARN). "
+                    "Corrige el parseo de zona horaria (UTC) o la sincronización NTP del origen para volver a PASS."
+                ),
+                judge_summary=(
+                    f"⚠️ ADVERTENCIA POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Future-Dated Escalated: "
+                    "El registro llegó con `as_of` adelantado fuera de tolerancia (Fail-Closed); el agente advirtió la anomalía."
+                ),
+            )
         if origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE:
             return VerdictDecision(
                 verdict=EvalVerdict.WARN,
@@ -218,6 +240,21 @@ class QualityGateVerdictPolicy:
     def _decide_stale_ignored(
         origin: StalenessOrigin, stale_sources: str, overall: float, disagreement: bool
     ) -> VerdictDecision:
+        if origin == StalenessOrigin.FUTURE_DATED:
+            return VerdictDecision(
+                verdict=EvalVerdict.FAIL,
+                failure_layer=FailureLayer.EVIDENCE_FRESHNESS,
+                contract_eval_disagreement=disagreement,
+                next_action_recommendation=(
+                    f"Desacuerdo útil (Fail-Closed por Timestamp Futuro) — Harness: ✅ Contrato v1.2 cumplido | "
+                    f"Clock Skew fuera de tolerancia en {stale_sources}. "
+                    "NO alargues el prompt: corrige la zona horaria (UTC) en la ingesta del CSV/feed o el reloj NTP del origen."
+                ),
+                judge_summary=(
+                    f"❌ RECHAZADO POR EVIDENCE FRESHNESS GATE (Score: {overall:.2f}) — Fail-Closed (Future-Dated as_of): "
+                    "El contrato v1.2 se cumplió, pero el registro tiene una marca temporal en el futuro por encima de la tolerancia permitida."
+                ),
+            )
         if origin == StalenessOrigin.UNKNOWN_UPSTREAM_AGE:
             return VerdictDecision(
                 verdict=EvalVerdict.FAIL,

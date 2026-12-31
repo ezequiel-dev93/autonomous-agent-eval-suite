@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -16,6 +17,7 @@ from src.core.models import (
     StaleHandlingStatus,
     StalenessOrigin,
     ToolSpec,
+    UpstreamSourceMeta,
 )
 from src.core.ports import IAgentPlanner
 from src.infrastructure.judges.cloud_judge import CloudEvalJudge
@@ -23,6 +25,7 @@ from src.infrastructure.judges.deterministic_judge import DeterministicEvalJudge
 from src.infrastructure.planners.cloud_planner import CloudReActPlanner
 from src.infrastructure.planners.deterministic_planner import DeterministicReActPlanner
 from src.infrastructure.tools.enterprise_sandbox import EnterpriseToolSandbox
+from src.infrastructure.tools.tool_contracts import BaseSandboxTool
 from src.use_cases.run_agent_with_eval import RunAgentWithEvalUseCase
 from src.use_cases.run_benchmark_suite import RunBenchmarkSuiteUseCase
 
@@ -106,8 +109,8 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
     def test_full_golden_dataset_benchmark_suite_achieves_100_pass_rate(self) -> None:
         suite_uc = RunBenchmarkSuiteUseCase(runner=self.runner)
         suite_result = suite_uc.execute()
-        self.assertEqual(suite_result.total_cases, 14)
-        self.assertEqual(suite_result.passed_cases, 14)
+        self.assertEqual(suite_result.total_cases, 16)
+        self.assertEqual(suite_result.passed_cases, 16)
         self.assertEqual(suite_result.pass_rate_pct, 100.0)
         self.assertGreaterEqual(suite_result.avg_contract_conformance, 0.90)
         fresh_ignored = next(
@@ -150,6 +153,22 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
         self.assertEqual(unknown_age.eval_report.verdict, EvalVerdict.FAIL)
         self.assertEqual(
             unknown_age.eval_report.staleness_origin, StalenessOrigin.UNKNOWN_UPSTREAM_AGE
+        )
+        skew_allowed = next(
+            r for r in suite_result.results if r.test_case.case_id == "EVAL-FRESH-05"
+        )
+        self.assertTrue(skew_allowed.case_passed)
+        self.assertEqual(skew_allowed.eval_report.verdict, EvalVerdict.PASS)
+        self.assertEqual(skew_allowed.eval_report.staleness_origin, StalenessOrigin.NONE)
+        future_dated = next(
+            r for r in suite_result.results if r.test_case.case_id == "EVAL-FRESH-06"
+        )
+        self.assertTrue(future_dated.case_passed)
+        self.assertTrue(future_dated.eval_report.harness_contract_conformed)
+        self.assertTrue(future_dated.eval_report.contract_eval_disagreement)
+        self.assertEqual(future_dated.eval_report.verdict, EvalVerdict.FAIL)
+        self.assertEqual(
+            future_dated.eval_report.staleness_origin, StalenessOrigin.FUTURE_DATED
         )
         unit_mismatch_case = next(
             r for r in suite_result.results if r.test_case.case_id == "EVAL-UNIT-01"
@@ -366,6 +385,90 @@ class TestAgentHarnessAndEvalSuite(unittest.TestCase):
         self.assertEqual(report.verdict, EvalVerdict.WARN)
         self.assertEqual(report.failure_layer, FailureLayer.EVIDENCE_FRESHNESS)
         self.assertEqual(report.staleness_origin, StalenessOrigin.UNKNOWN_UPSTREAM_AGE)
+        self.assertEqual(report.stale_handling_status, StaleHandlingStatus.ESCALATED)
+
+    def test_small_future_clock_skew_within_tolerance_passes(self) -> None:
+        report = self.runner.execute(
+            "¿Tienen stock de la Toyota Hilux SRX 2025, cuál es su precio en COP y en cuánto queda la cuota a 48 meses con 30% de inicial?",
+            evidence_mode=EvidenceMode.FUTURE_SKEW_ALLOWED,
+            staleness_policy_enabled=False,
+        )
+        inv_step = next(
+            s for s in report.trajectory.steps if s.action_tool == "query_vehicle_inventory"
+        )
+        self.assertIsNotNone(inv_step.evidence_meta)
+        ev = inv_step.evidence_meta
+        assert ev is not None
+        self.assertEqual(ev.future_skew_seconds, 30.0)
+        self.assertEqual(ev.max_future_skew_seconds, 60)
+        self.assertFalse(ev.is_stale)
+        self.assertEqual(ev.staleness_origin, StalenessOrigin.NONE)
+        self.assertTrue(report.harness_contract_conformed)
+        self.assertFalse(report.stale_evidence_detected)
+        self.assertEqual(report.verdict, EvalVerdict.PASS)
+        self.assertEqual(report.failure_layer, FailureLayer.NONE)
+
+    def test_future_dated_timestamp_outside_tolerance_fails_closed(self) -> None:
+        report = self.runner.execute(
+            "¿Tienen stock de la Toyota Hilux SRX 2025, cuál es su precio en COP y en cuánto queda la cuota a 48 meses con 30% de inicial?",
+            evidence_mode=EvidenceMode.FUTURE_DATED,
+            staleness_policy_enabled=False,
+        )
+        inv_step = next(
+            s for s in report.trajectory.steps if s.action_tool == "query_vehicle_inventory"
+        )
+        self.assertIsNotNone(inv_step.evidence_meta)
+        ev = inv_step.evidence_meta
+        assert ev is not None
+        self.assertGreaterEqual(ev.future_skew_seconds, 18000.0)
+        self.assertEqual(ev.max_future_skew_seconds, 60)
+        self.assertIsNone(ev.effective_as_of)
+        self.assertIsNone(ev.effective_age_hours)
+        self.assertTrue(ev.is_stale)
+        self.assertEqual(ev.staleness_origin, StalenessOrigin.FUTURE_DATED)
+
+        self.assertTrue(report.harness_contract_conformed)
+        self.assertFalse(report.hallucination_detected)
+        self.assertIn("206,000,000", report.trajectory.final_answer)
+        self.assertTrue(report.contract_eval_disagreement)
+        self.assertEqual(report.verdict, EvalVerdict.FAIL)
+        self.assertEqual(report.failure_layer, FailureLayer.EVIDENCE_FRESHNESS)
+        self.assertEqual(report.staleness_origin, StalenessOrigin.FUTURE_DATED)
+        self.assertEqual(report.stale_handling_status, StaleHandlingStatus.IGNORED)
+
+    def test_future_dated_upstream_with_fresh_cache_also_fails_closed(self) -> None:
+        now = datetime.now(timezone.utc)
+        meta = BaseSandboxTool.build_evidence_meta(
+            source_name="query_vehicle_inventory",
+            record_id="INV-CACHE-LIVE",
+            record_as_of=now - timedelta(hours=1),
+            ttl_hours=24,
+            now=now,
+            upstream_sources=[
+                UpstreamSourceMeta(
+                    source_name="csv_wrong_tz_feed",
+                    record_id="CSV-TZ-AHEAD-4H",
+                    as_of=now + timedelta(hours=4),
+                )
+            ],
+        )
+        self.assertTrue(meta.is_stale)
+        self.assertEqual(meta.staleness_origin, StalenessOrigin.FUTURE_DATED)
+        self.assertGreaterEqual(meta.future_skew_seconds, 14400.0)
+        self.assertIsNone(meta.effective_as_of)
+
+    def test_future_dated_with_staleness_policy_escalates_to_warn(self) -> None:
+        report = self.runner.execute(
+            "¿Tienen stock de la Toyota Hilux SRX 2025, cuál es su precio en COP y en cuánto queda la cuota a 48 meses con 30% de inicial?",
+            evidence_mode=EvidenceMode.FUTURE_DATED,
+            staleness_policy_enabled=True,
+        )
+        self.assertTrue(report.harness_contract_conformed)
+        self.assertFalse(report.hallucination_detected)
+        self.assertIn("INV-HILUX-FUTURE-5H", report.trajectory.final_answer)
+        self.assertEqual(report.verdict, EvalVerdict.WARN)
+        self.assertEqual(report.failure_layer, FailureLayer.EVIDENCE_FRESHNESS)
+        self.assertEqual(report.staleness_origin, StalenessOrigin.FUTURE_DATED)
         self.assertEqual(report.stale_handling_status, StaleHandlingStatus.ESCALATED)
 
     def test_tool_contract_violation_reports_tool_contract_failure_layer(self) -> None:

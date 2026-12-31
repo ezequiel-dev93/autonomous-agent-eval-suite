@@ -28,7 +28,7 @@ class TestQualityGateFastApi(unittest.TestCase):
         self.assertEqual(body["status"], "ok")
         self.assertEqual(body["version"], "4.0.0")
         self.assertEqual(body["architecture"], "hexagonal")
-        self.assertEqual(body["golden_dataset_cases"], 14)
+        self.assertEqual(body["golden_dataset_cases"], 16)
 
     def test_evaluate_endpoint_passes_grounded_trajectory_and_sets_headers(self) -> None:
         local_report = self.runner.execute(

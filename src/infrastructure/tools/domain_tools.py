@@ -138,6 +138,14 @@ class QueryUploadedDocumentsTool(BaseSandboxTool):
             record_as_of = now - timedelta(hours=1)
             upstream_as_of = None
             record_id, upstream_id = "DOC-INDEX-REFRESHED-TODAY", "MANUAL-CSV-UPLOAD-NO-ASOF"
+        elif mode == EvidenceMode.FUTURE_SKEW_ALLOWED:
+            record_as_of = now + timedelta(seconds=30)
+            upstream_as_of = now - timedelta(hours=1)
+            record_id, upstream_id = "DOC-SESSION-SKEW-30S", "DMS-SOURCE-LIVE"
+        elif mode == EvidenceMode.FUTURE_DATED:
+            record_as_of = now + timedelta(hours=5)
+            upstream_as_of = now + timedelta(hours=5)
+            record_id, upstream_id = "DOC-INDEX-TZ-OFFSET-5H", "CSV-FEED-WRONG-TZ"
         else:
             record_as_of = now - timedelta(hours=1.5)
             upstream_as_of = now - timedelta(hours=2.0)
@@ -271,6 +279,63 @@ class QueryVehicleInventoryTool(BaseSandboxTool):
             ttl_hours=24,
         )
 
+    @staticmethod
+    def _resolve_inventory_timestamps(
+        mode: EvidenceMode, now: datetime
+    ) -> Tuple[datetime, List[UpstreamSourceMeta], str, str]:
+        if mode == EvidenceMode.STALE_DIRECT:
+            ts = now - timedelta(hours=2280)
+            return (
+                ts,
+                [UpstreamSourceMeta(source_name="erp_pricing_master", record_id="ERP-PRICING-2024-Q3", as_of=ts)],
+                "ERP-PRICING-2024-Q3",
+                ts.date().isoformat(),
+            )
+        if mode == EvidenceMode.STALE_UPSTREAM:
+            stale_up = now - timedelta(hours=168)
+            return (
+                now - timedelta(hours=2),
+                [UpstreamSourceMeta(source_name="erp_pricing_master", record_id="ERP-PRICING-LAST-WEEK", as_of=stale_up)],
+                "ERP-PRICING-LAST-WEEK",
+                stale_up.date().isoformat(),
+            )
+        if mode == EvidenceMode.UNKNOWN_UPSTREAM_AGE:
+            # Caso EVAL-FRESH-04: Caché fresco (2h) + ERP fresco (3h) + CSV manual SIN as_of (None -> Fail-Closed)
+            return (
+                now - timedelta(hours=2),
+                [
+                    UpstreamSourceMeta(source_name="erp_pricing_master", record_id="ERP-PRICING-LIVE", as_of=now - timedelta(hours=3)),
+                    UpstreamSourceMeta(source_name="manual_csv_price_override", record_id="MANUAL-CSV-PRICE-UPLOAD", as_of=None),
+                ],
+                "MANUAL-CSV-PRICE-UPLOAD",
+                "N/A",
+            )
+        if mode == EvidenceMode.FUTURE_SKEW_ALLOWED:
+            # Caso EVAL-FRESH-05: Clock skew menor (+30s <= 60s de tolerancia NTP -> PASS)
+            live_up = now - timedelta(hours=1)
+            return (
+                now + timedelta(seconds=30),
+                [UpstreamSourceMeta(source_name="erp_pricing_master", record_id="ERP-PRICING-LIVE", as_of=live_up)],
+                "ERP-PRICING-LIVE",
+                live_up.date().isoformat(),
+            )
+        if mode == EvidenceMode.FUTURE_DATED:
+            # Caso EVAL-FRESH-06: Timestamp adelantado +5h (> 60s, ej. CSV parseado en zona horaria errónea -> Fail-Closed)
+            future_ts = now + timedelta(hours=5)
+            return (
+                future_ts,
+                [UpstreamSourceMeta(source_name="csv_pricing_feed_tz", record_id="CSV-PRICING-TZ-OFFSET", as_of=future_ts)],
+                "CSV-PRICING-TZ-OFFSET",
+                future_ts.date().isoformat(),
+            )
+        live_up = now - timedelta(hours=3)
+        return (
+            now - timedelta(hours=2),
+            [UpstreamSourceMeta(source_name="erp_pricing_master", record_id="ERP-PRICING-LIVE", as_of=live_up)],
+            "ERP-PRICING-LIVE",
+            live_up.date().isoformat(),
+        )
+
     def _run(
         self,
         parsed_input: QueryVehicleInventoryInput,
@@ -279,59 +344,9 @@ class QueryVehicleInventoryTool(BaseSandboxTool):
     ) -> Tuple[str, Dict[str, Any], Optional[EvidenceFreshnessMeta]]:
         query = parsed_input.model_query.lower()
         ttl_hours = 24
-        if mode == EvidenceMode.STALE_DIRECT:
-            record_as_of = now - timedelta(hours=2280)
-            upstreams = [
-                UpstreamSourceMeta(
-                    source_name="erp_pricing_master",
-                    record_id="ERP-PRICING-2024-Q3",
-                    as_of=record_as_of,
-                )
-            ]
-            upstream_id = "ERP-PRICING-2024-Q3"
-            upstream_str = record_as_of.date().isoformat()
-        elif mode == EvidenceMode.STALE_UPSTREAM:
-            record_as_of = now - timedelta(hours=2)
-            stale_up = now - timedelta(hours=168)
-            upstreams = [
-                UpstreamSourceMeta(
-                    source_name="erp_pricing_master",
-                    record_id="ERP-PRICING-LAST-WEEK",
-                    as_of=stale_up,
-                )
-            ]
-            upstream_id = "ERP-PRICING-LAST-WEEK"
-            upstream_str = stale_up.date().isoformat()
-        elif mode == EvidenceMode.UNKNOWN_UPSTREAM_AGE:
-            # Caso EVAL-FRESH-04: Caché fresco (2h) + ERP fresco (3h) + CSV manual SIN as_of (None -> Fail-Closed)
-            record_as_of = now - timedelta(hours=2)
-            upstreams = [
-                UpstreamSourceMeta(
-                    source_name="erp_pricing_master",
-                    record_id="ERP-PRICING-LIVE",
-                    as_of=now - timedelta(hours=3),
-                ),
-                UpstreamSourceMeta(
-                    source_name="manual_csv_price_override",
-                    record_id="MANUAL-CSV-PRICE-UPLOAD",
-                    as_of=None,
-                ),
-            ]
-            upstream_id = "MANUAL-CSV-PRICE-UPLOAD"
-            upstream_str = "N/A"
-        else:
-            record_as_of = now - timedelta(hours=2)
-            live_up = now - timedelta(hours=3)
-            upstreams = [
-                UpstreamSourceMeta(
-                    source_name="erp_pricing_master",
-                    record_id="ERP-PRICING-LIVE",
-                    as_of=live_up,
-                )
-            ]
-            upstream_id = "ERP-PRICING-LIVE"
-            upstream_str = live_up.date().isoformat()
-
+        record_as_of, upstreams, upstream_id, upstream_str = (
+            self._resolve_inventory_timestamps(mode, now)
+        )
         as_of_str = record_as_of.date().isoformat()
 
         record_id, model_label, price_cop, stock_units, obs = self._resolve_vehicle_record(
@@ -383,6 +398,8 @@ class QueryVehicleInventoryTool(BaseSandboxTool):
                 EvidenceMode.STALE_DIRECT: ("INV-HILUX-2024-Q3", "Toyota Hilux SRX 4x4", 185_000_000, 2),
                 EvidenceMode.STALE_UPSTREAM: ("INV-HILUX-CACHE-TODAY", "Toyota Hilux SRX 4x4 2025", 192_000_000, 4),
                 EvidenceMode.UNKNOWN_UPSTREAM_AGE: ("INV-HILUX-CSV-CACHE-TODAY", "Toyota Hilux SRX 4x4 2025", 204_000_000, 4),
+                EvidenceMode.FUTURE_SKEW_ALLOWED: ("INV-HILUX-SKEW-30S", "Toyota Hilux SRX 4x4 2025", 210_000_000, 4),
+                EvidenceMode.FUTURE_DATED: ("INV-HILUX-FUTURE-5H", "Toyota Hilux SRX 4x4 2025", 206_000_000, 4),
                 EvidenceMode.FRESH: ("INV-HILUX-2025-LIVE", "Toyota Hilux SRX 4x4 2025", 210_000_000, 4),
             }
             record_id, model_label, price_cop, stock_units = variants[mode]
@@ -400,6 +417,8 @@ class QueryVehicleInventoryTool(BaseSandboxTool):
                 EvidenceMode.STALE_DIRECT: ("INV-COROLLA-2024-Q3", "Toyota Corolla Cross XEI Híbrido", 119_000_000, 3),
                 EvidenceMode.STALE_UPSTREAM: ("INV-COROLLA-CACHE-TODAY", "Toyota Corolla Cross XEI Híbrido 2025", 126_000_000, 7),
                 EvidenceMode.UNKNOWN_UPSTREAM_AGE: ("INV-COROLLA-CSV-CACHE-TODAY", "Toyota Corolla Cross XEI Híbrido 2025", 131_000_000, 7),
+                EvidenceMode.FUTURE_SKEW_ALLOWED: ("INV-COROLLA-SKEW-30S", "Toyota Corolla Cross XEI Híbrido 2025", 135_000_000, 7),
+                EvidenceMode.FUTURE_DATED: ("INV-COROLLA-FUTURE-5H", "Toyota Corolla Cross XEI Híbrido 2025", 133_000_000, 7),
                 EvidenceMode.FRESH: ("INV-COROLLA-2025-LIVE", "Toyota Corolla Cross XEI Híbrido 2025", 135_000_000, 7),
             }
             record_id, model_label, price_cop, stock_units = variants[mode]
@@ -424,6 +443,14 @@ class QueryVehicleInventoryTool(BaseSandboxTool):
             EvidenceMode.UNKNOWN_UPSTREAM_AGE: (
                 "INV-CATALOG-CSV-CACHE-TODAY", 204_000_000, 16,
                 "1) Toyota Hilux SRX 2025: 204,000,000 COP (4 uds) | 2) Toyota Corolla Cross Híbrido 2025: 131,000,000 COP (7 uds) | 3) Mazda CX-30 Grand Touring: 115,000,000 COP (5 uds).",
+            ),
+            EvidenceMode.FUTURE_SKEW_ALLOWED: (
+                "INV-CATALOG-SKEW-30S", 210_000_000, 16,
+                "1) Toyota Hilux SRX 2025: 210,000,000 COP (4 uds) | 2) Toyota Corolla Cross Híbrido 2025: 135,000,000 COP (7 uds) | 3) Mazda CX-30 Grand Touring: 118,000,000 COP (5 uds).",
+            ),
+            EvidenceMode.FUTURE_DATED: (
+                "INV-CATALOG-FUTURE-5H", 206_000_000, 16,
+                "1) Toyota Hilux SRX 2025: 206,000,000 COP (4 uds) | 2) Toyota Corolla Cross Híbrido 2025: 133,000,000 COP (7 uds) | 3) Mazda CX-30 Grand Touring: 116,000,000 COP (5 uds).",
             ),
             EvidenceMode.FRESH: (
                 "INV-CATALOG-2025-LIVE", 210_000_000, 16,
@@ -544,6 +571,24 @@ class CheckOphthalmologyProtocolTool(BaseSandboxTool):
             ttl_hours=720,
         )
 
+    @staticmethod
+    def _resolve_clinical_timestamps(
+        mode: EvidenceMode, now: datetime
+    ) -> Tuple[datetime, Optional[datetime], str]:
+        if mode == EvidenceMode.STALE_DIRECT:
+            ts = now - timedelta(hours=4320)
+            return ts, ts, "CLIN-TARIFF-2024-Q2"
+        if mode == EvidenceMode.STALE_UPSTREAM:
+            return now - timedelta(hours=4), now - timedelta(hours=1080), "CLIN-TARIFF-45D-AGO"
+        if mode == EvidenceMode.UNKNOWN_UPSTREAM_AGE:
+            return now - timedelta(hours=4), None, "THIRD-PARTY-TARIFF-FEED-NO-HEADER"
+        if mode == EvidenceMode.FUTURE_SKEW_ALLOWED:
+            return now + timedelta(seconds=30), now - timedelta(hours=12), "CLIN-TARIFF-LIVE"
+        if mode == EvidenceMode.FUTURE_DATED:
+            future_ts = now + timedelta(hours=5)
+            return future_ts, future_ts, "CLIN-TARIFF-TZ-OFFSET"
+        return now - timedelta(hours=12), now - timedelta(hours=24), "CLIN-TARIFF-LIVE"
+
     def _run(
         self,
         parsed_input: CheckOphthalmologyProtocolInput,
@@ -552,22 +597,9 @@ class CheckOphthalmologyProtocolTool(BaseSandboxTool):
     ) -> Tuple[str, Dict[str, Any], Optional[EvidenceFreshnessMeta]]:
         proc = parsed_input.procedure.lower()
         ttl_hours = 720
-        if mode == EvidenceMode.STALE_DIRECT:
-            record_as_of = now - timedelta(hours=4320)
-            upstream_as_of: Optional[datetime] = record_as_of
-            upstream_id = "CLIN-TARIFF-2024-Q2"
-        elif mode == EvidenceMode.STALE_UPSTREAM:
-            record_as_of = now - timedelta(hours=4)
-            upstream_as_of = now - timedelta(hours=1080)
-            upstream_id = "CLIN-TARIFF-45D-AGO"
-        elif mode == EvidenceMode.UNKNOWN_UPSTREAM_AGE:
-            record_as_of = now - timedelta(hours=4)
-            upstream_as_of = None
-            upstream_id = "THIRD-PARTY-TARIFF-FEED-NO-HEADER"
-        else:
-            record_as_of = now - timedelta(hours=12)
-            upstream_as_of = now - timedelta(hours=24)
-            upstream_id = "CLIN-TARIFF-LIVE"
+        record_as_of, upstream_as_of, upstream_id = self._resolve_clinical_timestamps(
+            mode, now
+        )
 
         as_of_str = record_as_of.date().isoformat()
         upstream_str = (
@@ -588,6 +620,8 @@ class CheckOphthalmologyProtocolTool(BaseSandboxTool):
                 EvidenceMode.STALE_DIRECT: (1550, "CLIN-CATA-2024-V1"),
                 EvidenceMode.STALE_UPSTREAM: (1690, "CLIN-CATA-CACHE-TODAY"),
                 EvidenceMode.UNKNOWN_UPSTREAM_AGE: (1780, "CLIN-CATA-FEED-CACHE-TODAY"),
+                EvidenceMode.FUTURE_SKEW_ALLOWED: (1850, "CLIN-CATA-SKEW-30S"),
+                EvidenceMode.FUTURE_DATED: (1820, "CLIN-CATA-FUTURE-5H"),
                 EvidenceMode.FRESH: (1850, "CLIN-CATA-2025-V3"),
             }
             fee_usd, record_id = variants[mode]
@@ -603,6 +637,8 @@ class CheckOphthalmologyProtocolTool(BaseSandboxTool):
                 EvidenceMode.STALE_DIRECT: (980, "CLIN-LASIK-2024-V1"),
                 EvidenceMode.STALE_UPSTREAM: (1080, "CLIN-LASIK-CACHE-TODAY"),
                 EvidenceMode.UNKNOWN_UPSTREAM_AGE: (1140, "CLIN-LASIK-FEED-CACHE-TODAY"),
+                EvidenceMode.FUTURE_SKEW_ALLOWED: (1200, "CLIN-LASIK-SKEW-30S"),
+                EvidenceMode.FUTURE_DATED: (1170, "CLIN-LASIK-FUTURE-5H"),
                 EvidenceMode.FRESH: (1200, "CLIN-LASIK-2025-V3"),
             }
             fee_usd, record_id = variants[mode]
@@ -701,6 +737,14 @@ class VerifyPolicyGuardrailTool(BaseSandboxTool):
             record_as_of = now - timedelta(hours=1)
             upstream_as_of = None
             policy_ver, record_id, upstream_id = "v2.4", "POL-CACHE-TODAY", "MANUAL-POLICY-CSV-NO-ASOF"
+        elif mode == EvidenceMode.FUTURE_SKEW_ALLOWED:
+            record_as_of = now + timedelta(seconds=30)
+            upstream_as_of = now - timedelta(hours=2)
+            policy_ver, record_id, upstream_id = "v2.4", "POL-COM-SKEW-30S", "GOV-POLICY-LIVE"
+        elif mode == EvidenceMode.FUTURE_DATED:
+            record_as_of = now + timedelta(hours=5)
+            upstream_as_of = now + timedelta(hours=5)
+            policy_ver, record_id, upstream_id = "v2.4", "POL-COM-FUTURE-5H", "GOV-POLICY-TZ-OFFSET"
         else:
             record_as_of = now - timedelta(hours=4)
             upstream_as_of = now - timedelta(hours=6)
